@@ -1,0 +1,6 @@
+[submodule "upstream/amnezia-client"]
+	path = upstream/amnezia-client
+	url = https://github.com/amnezia-vpn/amnezia-client.git
+[submodule "upstream/hiddify-app"]
+	path = upstream/hiddify-app
+	url = https://github.com/hiddify/hiddify-app.git

@@ -1,0 +1,43 @@
+name: Amnezia baseline
+on:
+  push:
+    branches: [develop]
+    paths:
+      - .github/workflows/amnezia-baseline.yml
+      - .gitmodules
+      - upstream/amnezia-client
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dependencies:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Fetch pinned Amnezia only
+        shell: bash
+        run: |
+          git config --global url.https://github.com/.insteadOf ssh://git@github.com/
+          git config --global --add url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --recursive --depth 1 upstream/amnezia-client
+          git -C upstream/amnezia-client rev-parse HEAD
+      - name: Install Conan
+        run: pip install conan==2.28.0
+      - name: Resolve and build dependencies without private credentials
+        shell: pwsh
+        run: cmake -S upstream/amnezia-client -B baseline-build -G Ninja -DPREBUILTS_ONLY=1 -DCMAKE_BUILD_TYPE=Release
+      - name: Save configuration logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-config-logs
+          path: baseline-build/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
+          retention-days: 7
