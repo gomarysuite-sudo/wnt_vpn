@@ -11,6 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .limits import BodyLimitMiddleware, RateLimiter, RateRule, source_identity
 from .db import Audit, AuthSession, Database, Device, Grant, Report, Server, User, hasher, now
 from .schemas import CreateUser, DeviceInput, Login, ReportInput, ReportStatus, ServerInput, SetEnabled, StatusInput
 
@@ -31,10 +32,13 @@ def public_report(r):
         "id", "user_id", "device_id", "server_id", "app_version", "engine_version",
         "platform", "network", "protocol", "engine", "events", "status", "created_at")}
 
-def create_app(database_url=None):
+def create_app(database_url=None, *, rate_limit_key=None):
     db = Database(database_url)
-    app = FastAPI(title="WNT Control Server", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
+    limiter = RateLimiter(db, rate_limit_key)
+    app = FastAPI(title="WNT Control Server", version="0.2.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db = db
+    app.state.limiter = limiter
+    app.add_middleware(BodyLimitMiddleware, maximum=32768)
     bearer = HTTPBearer(auto_error=False)
     dummy_hash = hasher.hash(secrets.token_urlsafe(32))
 
@@ -82,7 +86,12 @@ def create_app(database_url=None):
         return {"status": "ok"}
 
     @app.post("/v1/auth/login")
-    def login(data: Login, s: Session = Depends(session)):
+    def login(data: Login, request: Request, s: Session = Depends(session)):
+        limiter.require(
+            RateRule("login-global", "all", 120, 60),
+            RateRule("login-source", source_identity(request.client.host if request.client else ""), 20, 60),
+            RateRule("login-account", data.username.lower(), 8, 60),
+        )
         user = s.scalar(select(User).where(User.username == data.username.lower()))
         try:
             valid = hasher.verify(user.password_hash if user else dummy_hash, data.password.get_secret_value())
@@ -194,6 +203,7 @@ def create_app(database_url=None):
 
     @app.post("/v1/devices", status_code=201)
     def register_device(data: DeviceInput, user: User = Depends(auth), s: Session = Depends(session)):
+        limiter.require(RateRule("device-user", user.id, 10, 86400))
         device = Device(user_id=user.id, platform=data.platform.value)
         s.add(device)
         s.commit()
@@ -201,6 +211,7 @@ def create_app(database_url=None):
 
     @app.post("/v1/diagnostics", status_code=201)
     def submit_report(data: ReportInput, user: User = Depends(auth), s: Session = Depends(session)):
+        limiter.require(RateRule("report-user", user.id, 20, 3600))
         device = s.get(Device, str(data.device_id))
         if not device or device.user_id != user.id or not device.enabled:
             raise HTTPException(404, "Device not found")

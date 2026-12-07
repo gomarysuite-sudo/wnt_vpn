@@ -3,7 +3,7 @@ import time
 import uuid
 
 from argon2 import PasswordHasher
-from sqlalchemy import Boolean, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, event, select
+from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, event, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 hasher = PasswordHasher()
@@ -76,6 +76,12 @@ class Audit(Base):
     action: Mapped[str] = mapped_column(String(40))
     subject_id: Mapped[str] = mapped_column(String(36))
     created_at: Mapped[int] = mapped_column(Integer, default=now)
+
+class RateBucket(Base):
+    __tablename__ = "rate_buckets"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 class Database:
     def __init__(self, url=None):

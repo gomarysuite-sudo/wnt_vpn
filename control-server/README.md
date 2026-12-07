@@ -1,4 +1,4 @@
-# WNT Control Server 0.1 — development only
+# WNT Control Server 0.2 — development only
 
 This first vertical slice implements real HTTP authentication, database persistence, administrator-only account/server management, explicit server catalog grants, device IDs, and consent-based structured diagnostic tickets. It is not a VPN gateway and does not issue tunnel keys, provision VPS, enforce tunnel revocation, accept raw logs or install compatibility profiles. An API grant is not VPN authorization; revocation here removes API access only.
 
@@ -12,7 +12,8 @@ pip install -r requirements-dev.txt
 export WNT_DATABASE_URL=sqlite:///./wnt-dev.db
 python -m wnt_control.cli init-db
 python -m wnt_control.cli bootstrap-admin master
-uvicorn wnt_control.app:create_app --factory --host 127.0.0.1 --port 8000
+export WNT_RATE_LIMIT_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
+uvicorn wnt_control.app:create_app --factory --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
 On Windows use PowerShell .venv\Scripts\Activate.ps1 and set $env:WNT_DATABASE_URL. Password is entered interactively, never committed. For PostgreSQL use a dedicated database and a postgresql+psycopg:// DSN supplied in the environment. The create_all schema is development-only; never use test fixtures against a real database.
@@ -34,3 +35,13 @@ Run `python -m pytest -q`. CI tests SQLite and a disposable PostgreSQL service. 
 ## Production gates
 
 No public deployment yet. Require TLS, MFA and brute-force/rate limits, request-size and quota limits, credential/session lifecycle and device revocation, reviewed migrations and backup/restore, scheduled retention, security review, agent mTLS, actual per-device tunnel key enrollment/revocation, diagnostics preview and client redaction. Administrator bootstrap must be an exclusive offline operation. No SSH secrets, arbitrary remote execution or client traffic collection are implemented. Logs/tokens must not be added to reverse-proxy access logs. Do not equate catalogue permission with tunnel access.
+
+
+## Request and abuse limits
+
+- All HTTP bodies are limited to 32 KiB of actual received bytes, including chunked requests. Encoded bodies are rejected; malformed or duplicate Content-Length is rejected.
+- Validated login attempts: 120/minute globally, 20/minute per source (IPv6 /64), 8/minute per normalized username. Unknown accounts follow the same rules. Limits count successful and unsuccessful attempts; all rules run before password hashing.
+- Device registration: 10/day per account. Diagnostic submission: 20/hour per account. These are attempt quotas, not lifetime device limits.
+- Shared SQLite/PostgreSQL fixed-window counters use atomic conditional upserts, persisted across workers/restarts with the same database/key. Counter keys are HMACs rather than raw IPs or usernames. Quota errors return 429 and Retry-After; storage failure returns 503 without proceeding.
+- Windows are aligned to Unix time. Bursts at window boundaries, shared NAT, deliberate account/global quota exhaustion and slow or numerous connections remain risks. This is a conservative development default, not a DDoS defense. Use a properly configured trusted reverse proxy with request timeout, concurrency, header size and distributed ingress limits; never trust arbitrary forwarded headers. The application uses ASGI client identity, not X-Forwarded-For directly. Expired buckets require scheduled purge. No public deployment yet.
+- Set WNT_RATE_LIMIT_KEY to a secret random 32-byte value encoded as 64 hex digits. Preserve and share it across application restarts/workers, never commit it. The example command generates the value at first setup, not on every restart. Existing development databases need init-db again to add the rate_buckets table; reviewed migrations are still required for production.

@@ -12,7 +12,7 @@ PASSWORD = "development-password-only"
 @pytest.fixture
 def env(tmp_path):
     url = os.getenv("WNT_TEST_DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
-    app = create_app(url)
+    app = create_app(url, rate_limit_key=b"T" * 32)
     db = app.state.db
     db.initialize()
     bootstrap_admin(db, "master", PASSWORD)
@@ -128,3 +128,117 @@ def test_no_admin_injection_or_config_secrets(env):
     assert c.post("/v1/admin/users", headers=a, json={"username": "alice", "password": PASSWORD, "role": "admin"}).status_code == 422
     assert c.post("/v1/admin/servers", headers=a, json={"name":"bad", "region":"DE","endpoint":"https://host/path","port":443,"protocol":"vless"}).status_code == 422
     assert c.post("/v1/admin/servers", headers=a, json={"name":"bad", "region":"DE","endpoint":"host","port":443,"protocol":"vless","ssh_password":"secret"}).status_code == 422
+
+
+def test_login_rate_limit_persisted_and_case_normalized(env):
+    from wnt_control.limits import RateLimiter, RateRule
+    from wnt_control.db import RateBucket
+    from fastapi import HTTPException
+    c, db = env
+    c.app.state.limiter.clock = lambda: 1700000010
+    for i in range(8):
+        r = c.post("/v1/auth/login", json={"username": "MASTER" if i % 2 else "master", "password": "wrong"})
+        assert r.status_code == 401
+    r = c.post("/v1/auth/login", json={"username": "master", "password": PASSWORD},
+               headers={"X-Forwarded-For": "203.0.113.42"})
+    assert r.status_code == 429
+    assert 1 <= int(r.headers["Retry-After"]) <= 60
+    with db.session() as s:
+        rows = list(s.scalars(select(RateBucket)))
+        assert len(rows) == 3
+        assert all(len(row.key) == 64 and "master" not in row.key for row in rows)
+    other = RateLimiter(db, b"T" * 32, clock=lambda: 1700000010)
+    with pytest.raises(HTTPException) as exc:
+        other.require(RateRule("login-account", "master", 8, 60))
+    assert exc.value.status_code == 429
+    c.app.state.limiter.clock = lambda: 1700000070
+    login(c)
+
+
+def test_quota_storage_failure_is_closed(env):
+    from fastapi import HTTPException
+    from wnt_control.db import RateBucket
+    from wnt_control.limits import RateRule
+    c, db = env
+    RateBucket.__table__.drop(db.engine)
+    with pytest.raises(HTTPException) as exc:
+        c.app.state.limiter.require(RateRule("test", "one", 1, 60))
+    assert exc.value.status_code == 503
+    assert c.post("/v1/auth/login", json={"username": "master", "password": PASSWORD}).status_code == 503
+
+
+def test_device_quota_per_account(env):
+    c, _ = env
+    c.app.state.limiter.clock = lambda: 1700000010
+    a = login(c)
+    _, alice = add_user(c, a, "alice")
+    _, bob = add_user(c, a, "bob")
+    for _ in range(10):
+        assert c.post("/v1/devices", headers=alice, json={"platform": "android"}).status_code == 201
+    assert c.post("/v1/devices", headers=alice, json={"platform": "android"}).status_code == 429
+    assert c.post("/v1/devices", headers=bob, json={"platform": "android"}).status_code == 201
+
+
+def test_report_quota_per_account(env):
+    c, _ = env
+    c.app.state.limiter.clock = lambda: 1700000010
+    a = login(c)
+    _, h = add_user(c, a, "alice")
+    device = c.post("/v1/devices", headers=h, json={"platform": "android"}).json()["id"]
+    payload = {"consent": True, "device_id": device, "app_version": "0.2.0", "engine_version": "1.2.3",
+               "engine": "amnezia", "protocol": "wireguard", "network": "wifi",
+               "events": [{"code": "WNT-1003", "elapsed_ms": 4000}]}
+    for _ in range(20):
+        assert c.post("/v1/diagnostics", headers=h, json=payload).status_code == 201
+    assert c.post("/v1/diagnostics", headers=h, json=payload).status_code == 429
+    assert len(c.get("/v1/diagnostics", headers=h).json()) == 20
+
+
+def test_source_normalization():
+    from wnt_control.limits import source_identity
+    assert source_identity("::ffff:192.0.2.1") == "192.0.2.1"
+    assert source_identity("2001:db8:1:2::1") == source_identity("2001:db8:1:2::2")
+    assert source_identity("2001:db8:1:2::1") != source_identity("2001:db8:1:3::1")
+    assert source_identity("invalid") == "unknown"
+
+
+@pytest.mark.parametrize("headers,chunks,status", [
+    ([(b"content-length", b"9")], [b"1234"], 413),
+    ([], [b"12345", b"6789"], 413),
+    ([(b"content-length", b"4")], [b"12345"], 400),
+    ([(b"content-length", b"4"), (b"content-length", b"4")], [b"1234"], 400),
+    ([(b"content-encoding", b"gzip")], [b"1234"], 415),
+    ([(b"content-length", b"8")], [b"1234", b"5678"], 200),
+])
+def test_body_limit_asgi(headers, chunks, status):
+    import asyncio
+    from starlette.responses import JSONResponse
+    from wnt_control.limits import BodyLimitMiddleware
+    calls = []
+    sent = []
+    messages = iter([{"type": "http.request", "body": chunk, "more_body": i < len(chunks) - 1}
+                     for i, chunk in enumerate(chunks)])
+    async def receive():
+        return next(messages)
+    async def send(message):
+        sent.append(message)
+    async def downstream(scope, receive, send):
+        calls.append(await receive())
+        await JSONResponse({"ok": True})(scope, receive, send)
+    middleware = BodyLimitMiddleware(downstream, maximum=8)
+    asyncio.run(middleware({"type": "http", "headers": headers}, receive, send))
+    assert sent[0]["status"] == status
+    if status == 200:
+        assert calls == [{"type": "http.request", "body": b"12345678", "more_body": False}]
+    else:
+        assert calls == []
+
+
+def test_oversize_login_rejected_before_hashing(env):
+    c, db = env
+    from wnt_control.db import RateBucket
+    r = c.post("/v1/auth/login", content=b"x" * 32769)
+    assert r.status_code == 413
+    assert r.headers["Cache-Control"] == "no-store"
+    with db.session() as s:
+        assert list(s.scalars(select(RateBucket))) == []

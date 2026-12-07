@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - feature/control-server
+      - feature/security-rate-limits
       - develop
     paths:
       - 'control-server/**'

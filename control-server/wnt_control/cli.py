@@ -3,7 +3,7 @@ import getpass
 
 from sqlalchemy import delete
 
-from .db import AuthSession, Database, Report, bootstrap_admin, now
+from .db import AuthSession, Database, RateBucket, Report, bootstrap_admin, now
 
 def main():
     parser = argparse.ArgumentParser(description="WNT development control server maintenance")
@@ -30,6 +30,7 @@ def main():
         with db.session.begin() as s:
             s.execute(delete(AuthSession).where(AuthSession.expires_at <= now()))
             s.execute(delete(Report).where(Report.created_at < now() - 30 * 86400))
+            s.execute(delete(RateBucket).where(RateBucket.expires_at <= now()))
         print("Expired sessions and reports purged")
 
 if __name__ == "__main__":
