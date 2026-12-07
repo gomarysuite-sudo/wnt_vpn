@@ -1,0 +1,41 @@
+name: Fetch Hiddify source
+on:
+  push:
+    branches:
+      - chore/hiddify-source
+    paths:
+      - .github/workflows/hiddify-source.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch pinned source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global url.https://github.com/.insteadOf ssh://git@github.com/
+          git config --global --add url.https://github.com/.insteadOf git@github.com:
+          git init hiddify-app
+          git -C hiddify-app remote add origin https://github.com/hiddify/hiddify-app.git
+          git -C hiddify-app fetch --depth=1 origin 404669b117b339658e794b3581286f41f6e653bc
+          git -C hiddify-app checkout --detach FETCH_HEAD
+          git -C hiddify-app submodule update --init --recursive --depth 1 --jobs 2
+          git -C hiddify-app rev-parse HEAD > HIDDIFY-REVISIONS.txt
+          git -C hiddify-app submodule status --recursive >> HIDDIFY-REVISIONS.txt
+          cat HIDDIFY-REVISIONS.txt
+          tar --exclude=.git -czf hiddify-source.tar.gz hiddify-app HIDDIFY-REVISIONS.txt
+          sha256sum hiddify-source.tar.gz > hiddify-source.sha256
+      - name: Publish source archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: hiddify-source
+          path: |
+            hiddify-source.tar.gz
+            hiddify-source.sha256
+            HIDDIFY-REVISIONS.txt
+          if-no-files-found: error
+          retention-days: 7
