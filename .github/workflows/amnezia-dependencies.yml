@@ -1,0 +1,88 @@
+name: Fetch pinned Amnezia dependencies
+on:
+  push:
+    branches:
+      - chore/amnezia-dependencies
+    paths:
+      - .github/workflows/amnezia-dependencies.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fetch exact source revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global url.https://github.com/.insteadOf ssh://git@github.com/
+          git config --global --add url.https://github.com/.insteadOf git@github.com:
+          mkdir -p amnezia-dependencies
+          cd amnezia-dependencies
+          printf 'repository\tversion-or-ref\tcommit\n' > REVISIONS.tsv
+          fetch_source() {
+            local name="$1" version="$2" sha="$3"
+            git init "$name"
+            git -C "$name" remote add origin "https://github.com/amnezia-vpn/$name.git"
+            git -C "$name" -c http.version=HTTP/1.1 fetch --depth=1 origin "$sha"
+            git -C "$name" checkout --detach FETCH_HEAD
+            test "$(git -C "$name" rev-parse HEAD)" = "$sha"
+            git -C "$name" submodule update --init --recursive --depth 1 --jobs 2
+            printf '%s\t%s\t%s\n' "$name" "$version" "$sha" >> REVISIONS.tsv
+            git -C "$name" submodule status --recursive > "$name.SUBMODULES.txt"
+          }
+          fetch_source libagw v1.0.8 46b7704b1d080e060c45fb803186ebb953cdb968
+          fetch_source amneziawg-windows v3.1.20260814 e90531d15802cb976773f3b63443bc281f738ca3
+          fetch_source amneziawg-go v3.1.20260814 1b86b2ae0e493e7ea93f8c1a0f0cb6735b1551f1
+          fetch_source amneziawg-android v3.1.20260814 5c16489e2cd9ed3a0a7a27c7445bba5238132f86
+          fetch_source amnezia-xray-bindings v1.5.0 7a72a6b9e5a3cba89ec0e80007fb52a42b5a140c
+          fetch_source amnezia-libxray v1.0.3 e8cc06d7427251fa549093e7cc32c28b0f5fbafa
+          fetch_source openvpn-pt-android update-ovpn3 8f5821696b7d8d0ae6c6509306bccfb2c15fe6f6
+          fetch_source amneziawg-tools master ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
+          cat REVISIONS.tsv
+          cd ..
+          tar --exclude=.git -czf amnezia-dependencies.tar.gz amnezia-dependencies
+          sha256sum amnezia-dependencies.tar.gz > amnezia-dependencies.sha256
+      - name: Upload source bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: amnezia-dependencies
+          path: |
+            amnezia-dependencies.tar.gz
+            amnezia-dependencies.sha256
+            amnezia-dependencies/REVISIONS.tsv
+            amnezia-dependencies/*.SUBMODULES.txt
+          if-no-files-found: error
+          retention-days: 7
+  legacy-windows-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch only legacy Windows x64 packaging files for inspection
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=4680bd8fb4173ad921f6181f7843ee5ae99b039b
+          git clone --no-checkout --depth=1 --filter=blob:none --single-branch https://github.com/amnezia-vpn/3rd-prebuilt.git legacy
+          git -C legacy sparse-checkout init --no-cone
+          git -C legacy sparse-checkout set --no-cone '/README.md' '/3rd-prebuilt/THIRD_PARTY_LICENSES.md' '/deploy-prebuilt/windows/x64/'
+          git -C legacy fetch --depth=1 origin "$sha"
+          git -C legacy checkout --detach FETCH_HEAD
+          test "$(git -C legacy rev-parse HEAD)" = "$sha"
+          printf '%s\n' "$sha" > LEGACY-REVISION.txt
+          printf '%s\n' 'Legacy binaries for inspection only. Do not mix with pinned Conan dependencies or ship without verifying versions, integrity, licensing and driver signatures.' > LEGACY-README.txt
+          tar --exclude=.git -czf amnezia-legacy-windows-x64.tar.gz legacy LEGACY-REVISION.txt LEGACY-README.txt
+          sha256sum amnezia-legacy-windows-x64.tar.gz > amnezia-legacy-windows-x64.sha256
+      - name: Upload legacy packaging bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: amnezia-legacy-windows-x64
+          path: |
+            amnezia-legacy-windows-x64.tar.gz
+            amnezia-legacy-windows-x64.sha256
+            LEGACY-REVISION.txt
+            LEGACY-README.txt
+          if-no-files-found: error
+          retention-days: 7
