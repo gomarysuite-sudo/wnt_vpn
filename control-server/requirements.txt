@@ -4,3 +4,4 @@ SQLAlchemy==2.0.41
 argon2-cffi==25.1.0
 psycopg[binary]==3.2.9
 uvicorn==0.34.3
+alembic==1.16.2

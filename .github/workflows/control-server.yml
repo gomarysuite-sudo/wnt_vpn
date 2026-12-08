@@ -4,6 +4,7 @@ on:
     branches:
       - feature/control-server
       - feature/security-rate-limits
+      - feature/alembic-migrations
       - develop
     paths:
       - 'control-server/**'
@@ -28,6 +29,9 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+      - run: alembic upgrade head
+        env:
+          WNT_DATABASE_URL: ${{ env.WNT_TEST_DATABASE_URL || 'sqlite:///./alembic-ci.sqlite' }}
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -57,3 +61,6 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+      - run: alembic upgrade head
+        env:
+          WNT_DATABASE_URL: ${{ env.WNT_TEST_DATABASE_URL || 'sqlite:///./alembic-ci.sqlite' }}
