@@ -60,3 +60,17 @@ Set WNT_MFA_ENCRYPTION_KEY to a persistent Fernet key. Generate it once using Py
 Run Alembic upgrade head for a new database; for an existing database, take a verified backup and review migration 0002_admin_mfa. Create an administrator with the existing bootstrap-admin command. Then use the local trusted terminal command: python -m wnt_control.cli enroll-admin-mfa master. Offline enrollment verifies the administrator password and an authenticator's six-digit TOTP. The terminal prints the secret once; no API endpoint exposes it. Restrict terminal access and scrollback.
 
 Administrator API login fails closed until enrollment; existing API sessions are revoked when enrolling. Admin login thereafter requires totp_code in JSON. Previously accepted 30-second steps are never reaccepted even across workers. Clock drift tolerance is plus/minus one step. TOTP is not phishing-resistant MFA. No public deployment until TLS, recovery workflow, audit review, secure secret rotation, and penetration tests are complete.
+
+## Device metadata revocation
+
+Authenticated users can list their registered device IDs via GET /v1/devices.
+Administrators using MFA can list devices of a named user using
+GET /v1/admin/users/{user_id}/devices and disable a device with
+POST /v1/admin/users/{user_id}/devices/{device_id}/revoke.
+Revoked device IDs cannot submit diagnostics. This is intentionally a one-way
+administrative action, with audit entry on first revocation.
+
+**Limitations:** tokens are account-scoped, not device-bound. This endpoint
+does not revoke the user's API token, disable an existing tunnel, remove an
+AmneziaWG peer, or push a change to any server. End-to-end revocation requires
+per-device credentials and the authenticated VPN server agent.

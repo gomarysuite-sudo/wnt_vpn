@@ -229,6 +229,47 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
         s.commit()
         return {"id": device.id, "platform": device.platform}
 
+    @app.get("/v1/devices")
+    def my_devices(
+        limit: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+        user: User = Depends(auth),
+        s: Session = Depends(session),
+    ):
+        q = select(Device).where(Device.user_id == user.id).order_by(Device.id).offset(offset).limit(limit)
+        return [{"id": d.id, "platform": d.platform, "enabled": d.enabled} for d in s.scalars(q)]
+
+    @app.get("/v1/admin/users/{user_id}/devices")
+    def list_user_devices(
+        user_id: UUID,
+        limit: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+        actor: User = Depends(admin),
+        s: Session = Depends(session),
+    ):
+        target = s.get(User, str(user_id))
+        if not target or target.role != "user":
+            raise HTTPException(404, "User not found")
+        q = select(Device).where(Device.user_id == target.id).order_by(Device.id).offset(offset).limit(limit)
+        return [{"id": d.id, "platform": d.platform, "enabled": d.enabled} for d in s.scalars(q)]
+
+    @app.post("/v1/admin/users/{user_id}/devices/{device_id}/revoke")
+    def revoke_device(
+        user_id: UUID,
+        device_id: UUID,
+        actor: User = Depends(admin),
+        s: Session = Depends(session),
+    ):
+        # API-only revocation. Does not deactivate an already running VPN tunnel.
+        device = s.get(Device, str(device_id))
+        if not device or device.user_id != str(user_id):
+            raise HTTPException(404, "Device not found")
+        if device.enabled:
+            device.enabled = False
+            audit(s, actor, "device.revoke", device.id)
+            s.commit()
+        return {"id": device.id, "platform": device.platform, "enabled": device.enabled}
+
     @app.post("/v1/diagnostics", status_code=201)
     def submit_report(data: ReportInput, user: User = Depends(auth), s: Session = Depends(session)):
         limiter.require(RateRule("report-user", user.id, 20, 3600))
