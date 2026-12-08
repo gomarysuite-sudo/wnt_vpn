@@ -299,3 +299,31 @@ def test_enrollment_rejects_bad_password_and_bad_code(tmp_path):
     with pytest.raises(ValueError):
         enroll_admin(db, app.state.mfa, "master", PASSWORD, good, secret=secret)
     db.engine.dispose()
+
+def test_device_listing_and_api_revocation(env):
+    c, _ = env
+    admin = login(c)
+    alice_id, alice = add_user(c, admin, "alice")
+    bob_id, bob = add_user(c, admin, "bob")
+    a1 = c.post("/v1/devices", headers=alice, json={"platform": "android"}).json()["id"]
+    b1 = c.post("/v1/devices", headers=bob, json={"platform": "windows"}).json()["id"]
+    assert c.get("/v1/devices", headers=alice).json() == [
+        {"id": a1, "platform": "android", "enabled": True}
+    ]
+    assert c.get("/v1/devices", headers=bob).json()[0]["id"] == b1
+    assert c.get(f"/v1/admin/users/{alice_id}/devices", headers=alice).status_code == 403
+    listed = c.get(f"/v1/admin/users/{alice_id}/devices", headers=admin)
+    assert listed.status_code == 200 and listed.json()[0]["id"] == a1
+    path = f"/v1/admin/users/{alice_id}/devices/{a1}/revoke"
+    assert c.post(path, headers=bob).status_code == 403
+    assert c.post(f"/v1/admin/users/{bob_id}/devices/{a1}/revoke", headers=admin).status_code == 404
+    assert c.post(path, headers=admin).json()["enabled"] is False
+    assert c.post(path, headers=admin).json()["enabled"] is False  # idempotent
+    assert c.get("/v1/devices", headers=alice).json()[0]["enabled"] is False
+    assert c.get("/v1/devices", headers=bob).json()[0]["enabled"] is True
+    payload = {"consent": True, "device_id": a1, "app_version": "0.3.0", "engine_version": "1.2.3",
+               "engine": "amnezia", "protocol": "wireguard", "network": "wifi",
+               "events": [{"code": "WNT-1003", "elapsed_ms": 4000}]}
+    assert c.post("/v1/diagnostics", headers=alice, json=payload).status_code == 404
+    # The current API token is USER scoped, not bound to this device: do not claim tunnel key revocation.
+    assert c.get("/v1/auth/me", headers=alice).status_code == 200
