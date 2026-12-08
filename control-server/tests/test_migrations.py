@@ -23,7 +23,7 @@ def test_fresh_migration_matches_models(monkeypatch, tmp_path):
         assert "ix_rate_buckets_expires_at" in {i["name"] for i in inspector.get_indexes("rate_buckets")}
         with engine.connect() as conn:
             from sqlalchemy import text
-            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0001_baseline"
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0002_admin_mfa"
     finally:
         engine.dispose()
     command.downgrade(config, "base")

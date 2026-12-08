@@ -5,6 +5,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from wnt_control.app import create_app
+from cryptography.fernet import Fernet
+import pyotp
+from wnt_control.mfa import enroll_admin
 from wnt_control.db import AuthSession, Base, User, bootstrap_admin, now
 
 PASSWORD = "development-password-only"
@@ -12,17 +15,28 @@ PASSWORD = "development-password-only"
 @pytest.fixture
 def env(tmp_path):
     url = os.getenv("WNT_TEST_DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
-    app = create_app(url, rate_limit_key=b"T" * 32)
+    app = create_app(url, rate_limit_key=b"T" * 32, mfa_key=Fernet.generate_key())
     db = app.state.db
     db.initialize()
     bootstrap_admin(db, "master", PASSWORD)
+    app.state.test_epoch = 2100000000
+    app.state.mfa.clock = lambda: app.state.test_epoch
+    app.state.test_totp_secret = pyotp.random_base32()
+    enroll_admin(db, app.state.mfa, "master", PASSWORD,
+                 pyotp.TOTP(app.state.test_totp_secret).at(app.state.test_epoch),
+                 secret=app.state.test_totp_secret)
+    app.state.test_epoch += 30
     with TestClient(app) as c:
         yield c, db
     Base.metadata.drop_all(db.engine)
     db.engine.dispose()
 
 def login(c, username="master", password=PASSWORD):
-    r = c.post("/v1/auth/login", json={"username": username, "password": password})
+    payload = {"username": username, "password": password}
+    if username.lower() == "master":
+        payload["totp_code"] = pyotp.TOTP(c.app.state.test_totp_secret).at(c.app.state.test_epoch)
+        c.app.state.test_epoch += 30
+    r = c.post("/v1/auth/login", json=payload)
     assert r.status_code == 200, r.text
     return {"Authorization": "Bearer " + r.json()["access_token"]}
 

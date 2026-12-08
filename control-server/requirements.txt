@@ -5,3 +5,5 @@ argon2-cffi==25.1.0
 psycopg[binary]==3.2.9
 uvicorn==0.34.3
 alembic==1.16.2
+pyotp==2.9.0
+cryptography==44.0.3

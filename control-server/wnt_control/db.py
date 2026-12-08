@@ -24,6 +24,8 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(512))
     role: Mapped[str] = mapped_column(String(16))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    totp_secret: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    totp_last_step: Mapped[int] = mapped_column(BigInteger, nullable=False, default=-1, server_default="-1")
 
 class AuthSession(Base):
     __tablename__ = "auth_sessions"

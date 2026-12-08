@@ -7,11 +7,12 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .limits import BodyLimitMiddleware, RateLimiter, RateRule, source_identity
+from .mfa import Mfa
 from .db import Audit, AuthSession, Database, Device, Grant, Report, Server, User, hasher, now
 from .schemas import CreateUser, DeviceInput, Login, ReportInput, ReportStatus, ServerInput, SetEnabled, StatusInput
 
@@ -32,12 +33,14 @@ def public_report(r):
         "id", "user_id", "device_id", "server_id", "app_version", "engine_version",
         "platform", "network", "protocol", "engine", "events", "status", "created_at")}
 
-def create_app(database_url=None, *, rate_limit_key=None):
+def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
     db = Database(database_url)
+    mfa = Mfa(mfa_key)
     limiter = RateLimiter(db, rate_limit_key)
-    app = FastAPI(title="WNT Control Server", version="0.2.0", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="WNT Control Server", version="0.3.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db = db
     app.state.limiter = limiter
+    app.state.mfa = mfa
     app.add_middleware(BodyLimitMiddleware, maximum=32768)
     bearer = HTTPBearer(auto_error=False)
     dummy_hash = hasher.hash(secrets.token_urlsafe(32))
@@ -73,8 +76,8 @@ def create_app(database_url=None, *, rate_limit_key=None):
         return user
 
     def admin(user: User = Depends(auth)):
-        if user.role != "admin":
-            raise HTTPException(403, "Administrator access required")
+        if user.role != "admin" or user.totp_secret is None:
+            raise HTTPException(403, "Administrator MFA is required")
         return user
 
     def audit(s, actor, action, subject):
@@ -99,6 +102,23 @@ def create_app(database_url=None, *, rate_limit_key=None):
             valid = False
         if not user or not valid or not user.enabled:
             raise unauthorized()
+        if user.role == "admin":
+            if user.totp_secret is None:
+                raise unauthorized()
+            step = mfa.valid_step(user.totp_secret, data.totp_code, user.totp_last_step)
+            if step is None:
+                raise unauthorized()
+            # Atomic compare-and-set: concurrent replay cannot issue two sessions.
+            claimed = s.execute(
+                update(User).where(
+                    User.id == user.id,
+                    User.totp_last_step < step,
+                    User.totp_secret == user.totp_secret,
+                ).values(totp_last_step=step)
+            )
+            if claimed.rowcount != 1:
+                s.rollback()
+                raise unauthorized()
         if hasher.check_needs_rehash(user.password_hash):
             user.password_hash = hasher.hash(data.password.get_secret_value())
         token = secrets.token_urlsafe(32)
