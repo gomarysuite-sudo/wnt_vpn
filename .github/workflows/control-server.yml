@@ -5,6 +5,7 @@ on:
       - feature/control-server
       - feature/security-rate-limits
       - feature/alembic-migrations
+      - feature/admin-totp-mfa
       - develop
     paths:
       - 'control-server/**'

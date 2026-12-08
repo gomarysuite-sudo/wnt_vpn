@@ -23,12 +23,40 @@ def test_fresh_migration_matches_models(monkeypatch, tmp_path):
         assert "ix_rate_buckets_expires_at" in {i["name"] for i in inspector.get_indexes("rate_buckets")}
         with engine.connect() as conn:
             from sqlalchemy import text
-            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0001_baseline"
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0002_admin_mfa"
     finally:
         engine.dispose()
-    command.downgrade(config, "base")
+    # Security policy: downgrade must refuse to remove mandatory MFA.
+    import pytest
+    with pytest.raises(RuntimeError, match="mandatory MFA"):
+        command.downgrade(config, "base")
     engine = create_engine(url)
     try:
-        assert not (set(Base.metadata.tables) & set(inspect(engine).get_table_names()))
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0002_admin_mfa"
+        assert set(Base.metadata.tables) <= set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+
+
+def test_mfa_migration_incremental(monkeypatch, tmp_path):
+    from sqlalchemy import text
+    url = "sqlite:///" + str(tmp_path / "legacy.sqlite")
+    monkeypatch.setenv("WNT_DATABASE_URL", url)
+    config = Config(str(ROOT / "alembic.ini"))
+    command.upgrade(config, "0001_baseline")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO users (id, username, password_hash, role, enabled) VALUES ('u1', 'legacy', 'hash', 'admin', 1)"))
+    finally:
+        engine.dispose()
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(text("SELECT totp_secret, totp_last_step FROM users WHERE id='u1'")).one()
+            assert row == (None, -1)
     finally:
         engine.dispose()

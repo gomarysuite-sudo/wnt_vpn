@@ -14,6 +14,7 @@ class StrictModel(BaseModel):
 class Login(StrictModel):
     username: Username
     password: SecretStr
+    totp_code: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")] | None = None
 
     @field_validator("password")
     @classmethod
@@ -23,6 +24,13 @@ class Login(StrictModel):
         return value
 
 class CreateUser(Login):
+    @field_validator("totp_code")
+    @classmethod
+    def no_totp_for_create(cls, value):
+        if value is not None:
+            raise ValueError("Invalid user creation request")
+        return value
+
     @field_validator("password")
     @classmethod
     def strong_password(cls, value):
