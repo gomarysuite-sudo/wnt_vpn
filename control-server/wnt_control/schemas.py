@@ -92,6 +92,25 @@ class ServerInput(StrictModel):
 class DeviceInput(StrictModel):
     platform: Platform
 
+class PeerRegistration(StrictModel):
+    # This is public X25519/WireGuard key material. No device private key is uploaded.
+    public_key: str = Field(min_length=44, max_length=44)
+
+    @field_validator("public_key")
+    @classmethod
+    def validate_public_key(cls, value):
+        import base64
+        import binascii
+        try:
+            decoded = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("Invalid public key") from None
+        if len(decoded) != 32 or base64.b64encode(decoded).decode("ascii") != value:
+            raise ValueError("Invalid public key")
+        if not any(decoded):
+            raise ValueError("Invalid public key")
+        return value
+
 class ErrorCode(StrEnum):
     dns = "WNT-1001"
     ipv6 = "WNT-1002"

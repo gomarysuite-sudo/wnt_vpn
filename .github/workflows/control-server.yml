@@ -7,6 +7,7 @@ on:
       - feature/alembic-migrations
       - feature/admin-totp-mfa
       - feature/device-access-controls
+      - feature/peer-reconciliation-intents
       - develop
     paths:
       - 'control-server/**'

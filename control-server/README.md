@@ -74,3 +74,26 @@ administrative action, with audit entry on first revocation.
 does not revoke the user's API token, disable an existing tunnel, remove an
 AmneziaWG peer, or push a change to any server. End-to-end revocation requires
 per-device credentials and the authenticated VPN server agent.
+
+## Per-device WireGuard peer *intent* (0.4 development milestone)
+
+An authenticated account can submit its own device's public X25519 key for a granted,
+enabled WireGuard/AmneziaWG server using POST /v1/devices/{device_id}/peers/{server_id}
+with JSON {"public_key": "<44-character base64 WireGuard public key>"}.
+The endpoint validates canonical 32-byte encoding, the device ownership and grant;
+only one immutable key per device/server is accepted, and the same public key
+cannot be registered in multiple intents. A request returns HTTP 202 and records
+desired_action=add. No private key or tunnel config is issued or stored by the API.
+
+Disabling an account, disabling a server, revoking a grant, or revoking a device
+changes affected intents to desired_action=remove and increments their revision.
+Admin-only GET /v1/admin/peer-intents shows the durable **desired** operations.
+The applied field is currently always false because no node agent exists yet.
+
+**Critical limitation:** these are reconciliation intents, not active server peers.
+Registering an intent does not activate VPN service. Revoking an intent does not
+remove an active VPN peer or terminate a tunnel. Accounts still use user-scoped
+tokens, so this is not cryptographic device authentication or proof of private
+key possession. Do not expose this service publicly or promise VPN revocation.
+A future signed/mTLS-authorized node agent must reconcile per-node state and
+provide durable acknowledgements before any "applied" status can exist.
