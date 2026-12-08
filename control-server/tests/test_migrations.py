@@ -26,10 +26,16 @@ def test_fresh_migration_matches_models(monkeypatch, tmp_path):
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0002_admin_mfa"
     finally:
         engine.dispose()
-    command.downgrade(config, "base")
+    # Security policy: downgrade must refuse to remove mandatory MFA.
+    import pytest
+    with pytest.raises(RuntimeError, match="mandatory MFA"):
+        command.downgrade(config, "base")
     engine = create_engine(url)
     try:
-        assert not (set(Base.metadata.tables) & set(inspect(engine).get_table_names()))
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0002_admin_mfa"
+        assert set(Base.metadata.tables) <= set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
 
