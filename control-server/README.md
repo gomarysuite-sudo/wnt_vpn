@@ -51,3 +51,12 @@ No public deployment yet. Require TLS, MFA and brute-force/rate limits, request-
 Use Alembic for **new, empty databases**: `cd control-server && WNT_DATABASE_URL=... alembic upgrade head`.
 The baseline revision creates the complete current schema, including rate-limit counters. Run `alembic current` to inspect revision.
 The baseline is **not** an in-place migration of existing databases. For any database previously created by `init-db`, take a verified backup and have an operator compare the live schema to the baseline before considering `alembic stamp 0001_baseline`; never stamp a mismatching schema. Never run `downgrade base` against any database with real data. The old `init-db` command remains for local development only and must not be used for production provisioning. Test migrations run against a fresh isolated SQLite database.
+
+
+## Mandatory administrator TOTP (0.3 development milestone)
+
+Set WNT_MFA_ENCRYPTION_KEY to a persistent Fernet key. Generate it once using Python cryptography. Back it up in a secure secret manager and never commit the key or a TOTP seed. The key must be shared by all worker instances and stable across restarts.
+
+Run Alembic upgrade head for a new database; for an existing database, take a verified backup and review migration 0002_admin_mfa. Create an administrator with the existing bootstrap-admin command. Then use the local trusted terminal command: python -m wnt_control.cli enroll-admin-mfa master. Offline enrollment verifies the administrator password and an authenticator's six-digit TOTP. The terminal prints the secret once; no API endpoint exposes it. Restrict terminal access and scrollback.
+
+Administrator API login fails closed until enrollment; existing API sessions are revoked when enrolling. Admin login thereafter requires totp_code in JSON. Previously accepted 30-second steps are never reaccepted even across workers. Clock drift tolerance is plus/minus one step. TOTP is not phishing-resistant MFA. No public deployment until TLS, recovery workflow, audit review, secure secret rotation, and penetration tests are complete.

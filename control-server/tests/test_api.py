@@ -256,3 +256,46 @@ def test_oversize_login_rejected_before_hashing(env):
     assert r.headers["Cache-Control"] == "no-store"
     with db.session() as s:
         assert list(s.scalars(select(RateBucket))) == []
+
+
+def test_admin_mfa_mandatory_and_replay(env):
+    c, db = env
+    assert c.post("/v1/auth/login", json={"username": "master", "password": PASSWORD}).status_code == 401
+    epoch = c.app.state.test_epoch
+    code = pyotp.TOTP(c.app.state.test_totp_secret).at(epoch)
+    payload = {"username": "master", "password": PASSWORD, "totp_code": code}
+    ok = c.post("/v1/auth/login", json=payload)
+    assert ok.status_code == 200
+    assert c.post("/v1/auth/login", json=payload).status_code == 401
+    assert "totp_secret" not in str(ok.json())
+    with db.session() as s:
+        admin = s.scalar(select(User).where(User.role == "admin"))
+        assert c.app.state.test_totp_secret not in admin.totp_secret
+        assert admin.totp_last_step == epoch // 30
+
+def test_unenrolled_admin_fails_closed(tmp_path):
+    app = create_app(f"sqlite:///{tmp_path / 'unenrolled.db'}", rate_limit_key=b"T" * 32, mfa_key=Fernet.generate_key())
+    db = app.state.db
+    db.initialize()
+    bootstrap_admin(db, "master", PASSWORD)
+    with TestClient(app) as c:
+        assert c.post("/v1/auth/login", json={
+            "username": "master", "password": PASSWORD, "totp_code": pyotp.TOTP(pyotp.random_base32()).now(),
+        }).status_code == 401
+    db.engine.dispose()
+
+def test_enrollment_rejects_bad_password_and_bad_code(tmp_path):
+    app = create_app(f"sqlite:///{tmp_path / 'mfaenroll.db'}", rate_limit_key=b"T" * 32, mfa_key=Fernet.generate_key())
+    db = app.state.db
+    db.initialize()
+    bootstrap_admin(db, "master", PASSWORD)
+    secret = pyotp.random_base32()
+    good = pyotp.TOTP(secret).now()
+    with pytest.raises(ValueError):
+        enroll_admin(db, app.state.mfa, "master", "wrong", good, secret=secret)
+    with pytest.raises(ValueError):
+        enroll_admin(db, app.state.mfa, "master", PASSWORD, "not-valid", secret=secret)
+    enroll_admin(db, app.state.mfa, "master", PASSWORD, good, secret=secret)
+    with pytest.raises(ValueError):
+        enroll_admin(db, app.state.mfa, "master", PASSWORD, good, secret=secret)
+    db.engine.dispose()

@@ -32,3 +32,25 @@ def test_fresh_migration_matches_models(monkeypatch, tmp_path):
         assert not (set(Base.metadata.tables) & set(inspect(engine).get_table_names()))
     finally:
         engine.dispose()
+
+
+def test_mfa_migration_incremental(monkeypatch, tmp_path):
+    from sqlalchemy import text
+    url = "sqlite:///" + str(tmp_path / "legacy.sqlite")
+    monkeypatch.setenv("WNT_DATABASE_URL", url)
+    config = Config(str(ROOT / "alembic.ini"))
+    command.upgrade(config, "0001_baseline")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO users (id, username, password_hash, role, enabled) VALUES ('u1', 'legacy', 'hash', 'admin', 1)"))
+    finally:
+        engine.dispose()
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(text("SELECT totp_secret, totp_last_step FROM users WHERE id='u1'")).one()
+            assert row == (None, -1)
+    finally:
+        engine.dispose()
