@@ -5,6 +5,7 @@ on:
       - feature/server-agent-signed-removal
       - feature/signed-removal-receipts
       - feature/local-peer-reconcile
+      - feature/mtls-agent-pull-client
       - develop
     paths:
       - 'server-agent/**'
