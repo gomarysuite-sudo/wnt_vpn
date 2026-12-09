@@ -1,4 +1,5 @@
 """Agent receipt signing tests use generated test keys and do not touch VPN."""
+import base64
 import json
 import os
 from uuid import uuid4
@@ -24,7 +25,7 @@ def signer():
 
 @pytest.fixture
 def job():
-    return VerifiedRemoval(str(uuid4()), str(uuid4()), 2, "Fw==" + "A" * 40, NOW + 120)
+    return VerifiedRemoval(str(uuid4()), str(uuid4()), 2, base64.b64encode(b"\x17" * 32).decode("ascii"), NOW + 120)
 
 
 def _result(job, status="removed_from_live_interface"):

@@ -111,7 +111,7 @@ def verify_receipt(signed_bytes, pinned_public_key_pem, expected_server_id, *, n
     peer_key = _decode_b64(payload["public_key"], 32)
     if not any(peer_key):
         raise ReceiptError("Invalid peer identity")
-    if payload["status"] not in STATUSES:
+    if not isinstance(payload["status"], str) or payload["status"] not in STATUSES:
         raise ReceiptError("Unsuccessful or dry-run receipt")
     observed = payload["observed_at"]
     expires = payload["expires_at"]
