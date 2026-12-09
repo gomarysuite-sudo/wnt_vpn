@@ -327,3 +327,30 @@ interface is not changed, service restart ordering is untested, external
 config managers may still restore removed peers and SaveConfig behavior
 must be validated for each real VPS platform. Do not copy the CLI into a
 production startup service or use it against real /etc configs.
+
+
+## Interrupted lab install: recovery assessment
+
+After an interrupted installation with a retained private backup, run
+`python3 -m wnt_agent.persistent_recovery_cli` with the same
+`--sandbox-root`, `--policy`, `--server-id`, `--state-db`,
+`--config`, `--backup`, `--original-sha256`, and
+`--candidate-sha256` arguments used for installation (omit
+`--candidate`, `--apply`, and `--i-understand-lab-only`).
+
+Quiesce all config writers before inspection. The tool checks the original
+backup against its reviewed SHA256, reconstructs the candidate from the
+current signed-removal ledger, and classifies the active file:
+
+- `original_present_review_required`: original bytes remain; review the
+  failed operation and live state before deciding how to proceed.
+- `candidate_present_durability_unverified`: candidate bytes are present;
+  this does not establish a successful fsync or live revocation.
+- `unexpected_config_manual_review`: neither reviewed version matches;
+  stop and investigate without overwriting the active file.
+
+A missing or unsafe file, changed ledger or incorrect checksum rejects the
+assessment. The tool never restores the old config, modifies VPN config
+files, re-adds revoked peers, or starts/reloads a service. Automatic rollback
+would risk reinstating revoked credentials and is deliberately excluded.
+This is a local lab diagnostic, not a production recovery procedure.
