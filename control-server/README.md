@@ -97,3 +97,21 @@ tokens, so this is not cryptographic device authentication or proof of private
 key possession. Do not expose this service publicly or promise VPN revocation.
 A future signed/mTLS-authorized node agent must reconcile per-node state and
 provide durable acknowledgements before any "applied" status can exist.
+
+## Offline per-VPS receipt identity pinning
+
+Use versioned Alembic migration 0005_node_identities. On a trusted operator
+host, pre-provision each VPS Ed25519 **public** key in an owner-only PEM file.
+Run python -m wnt_control.node_identity_cli --server-id UUID
+--trusted-node-key /secure/pinned/vps-public.pem. Keys are stored in the
+database per server, with a SHA-256 fingerprint. The same key cannot be
+assigned to multiple servers; rotation and overwrite are deliberately blocked.
+The receipt importer no longer accepts a per-invocation public key: it loads
+the pinned identity for the requested server, rejecting absent/disabled nodes.
+
+The local receipt import command is:
+python -m wnt_control.agent_receipt_cli --receipt /secure/incoming/result.json
+--server-id UUID
+
+This is **offline-only** and does not implement automatic mTLS agent contact
+or real tunnel revocation. No VPS keys or production secrets are bundled.
