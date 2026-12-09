@@ -88,3 +88,57 @@ configure an unattended service or claim durable revocation without real
 VPS tests, config reconciler, startup ordering, daemon hardening and a
 securely authenticated control channel. The local ledger must remain
 trusted; loss/tampering of its contents can defeat the recheck.
+
+
+## Outbound mTLS job pull — opt-in, development only
+
+The agent now supports an **outbound-only** HTTPS client for retrieving one
+short-lived **already Ed25519-signed** peer removal command. It does not expose
+a network listener, start a daemon, add a peer, change live VPN state or apply
+the fetched command automatically. A separate reviewed service must still
+implement and secure the server endpoint.
+
+The configured controller endpoint must be a strict HTTPS origin, with no
+credentials, path, query or fragment. The client requests only
+`GET /v1/agent/{SERVER_UUID}/next` and expects HTTP 204 (no job) or a bounded
+JSON envelope (HTTP 200). It requires:
+
+- A dedicated trusted certificate-authority file, NOT the system CA store;
+- A local client certificate and owner-only client private key for **mutual TLS**;
+- TLS hostname validation and a TLS 1.2+ connection;
+- Zero redirects, disabled environment HTTP(S) proxies, a short timeout;
+- An independent Ed25519 verification key pinned to the controller;
+- A matching signed `server_id`, current expiration, `remove` action and strict schema.
+
+The CA, client certificate and client private key must be files owned by the
+invoking operator in a private directory; symlinks and unsafe file permissions
+are rejected. This is intentionally conservative until service packaging and
+privilege separation are designed.
+
+### Manual test-only use
+
+```bash
+python3 -m wnt_agent.pull_cli \
+  --controller https://controller.test.example:8443 \
+  --server-id 00000000-0000-4000-8000-000000000001 \
+  --ca-cert /etc/wnt-agent/private/controller-ca.pem \
+  --client-cert /etc/wnt-agent/private/node-client.pem \
+  --client-key /etc/wnt-agent/private/node-client-key.pem \
+  --controller-signing-key /etc/wnt-agent/private/controller-job-pub.pem \
+  --output /var/lib/wnt-agent/inbox/removal-job.json
+```
+
+The output is a newly created owner-only file and **never overwritten**.
+Any fetched job must be separately reviewed and passed to the existing agent
+CLI. No automatic apply flag is supported by this pull client.
+
+### Security and integration blockers
+
+This change implements **only the agent-side mTLS transport client**. There
+is no production-ready controller endpoint, client certificate enrollment,
+authentication/authorization binding certificate identity to a specific VPS,
+automated controller signing, mTLS certificate rotation, network retry/queue
+management, or automatic receipt delivery. Do not configure production DNS,
+VPS access or privilege escalation based on this code. A test-only localhost
+mTLS fixture generates disposable certificates and verifies that a client
+certificate, dedicated CA and signed removal job are all required.
