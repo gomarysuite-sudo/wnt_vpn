@@ -389,3 +389,38 @@ def test_lab_only_cli_scope_rejects_nonlab_path_and_symlink_escape(tmp_path):
     symlink.symlink_to(outside)
     with pytest.raises(PlanError, match="lab paths"):
         _lab_scope(tmp_path, symlink)
+
+
+def test_permission_failure_closes_temporary_descriptor(monkeypatch, env):
+    import wnt_agent.persistent_install as module
+
+    ledger, active, output, _ = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    original = active.read_bytes()
+    backup = output.parent / "permission-failure-backup.conf"
+    captured = []
+    real_fchmod = module.os.fchmod
+    real_mkstemp = module.tempfile.mkstemp
+
+    def track_temp(*args, **kwargs):
+        fd, path = real_mkstemp(*args, **kwargs)
+        captured.append(fd)
+        return fd, path
+
+    def fail_temp_permissions(fd, mode):
+        if fd in captured:
+            raise OSError("injected temporary permission failure")
+        return real_fchmod(fd, mode)
+
+    monkeypatch.setattr(module.tempfile, "mkstemp", track_temp)
+    monkeypatch.setattr(module.os, "fchmod", fail_temp_permissions)
+    with pytest.raises(PlanError, match="prepare atomic"):
+        guarded_install_candidate(
+            ledger, POLICY, SERVER, active, output, backup,
+            staged["original_sha256"], staged["candidate_sha256"], execute=True)
+    assert len(captured) == 1
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
+    assert active.read_bytes() == original
+    assert backup.read_bytes() == original
+    assert not list(active.parent.glob(".wnt-*.conf.tmp"))

@@ -145,8 +145,8 @@ def guarded_install_candidate(state_db, local_policy, server_id,
                 prefix=".wnt-" + interface.interface + "-",
                 suffix=".conf.tmp", dir=str(active.parent))
             try:
-                os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "wb") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
                     stream.write(candidate_bytes)
                     stream.flush()
                     os.fsync(stream.fileno())
