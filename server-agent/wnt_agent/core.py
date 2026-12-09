@@ -18,6 +18,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from .state import secure_state_db, StateError
+
 
 MAX_JSON_BYTES = 16384
 ALLOWED_TOOLS = frozenset({
@@ -197,9 +199,10 @@ def apply_removal(job, local_policy, state_db, *, execute=False,
     if not execute:
         return {"intent_id": job.intent_id, "revision": job.revision, "status": "validated_only"}
 
-    path = Path(state_db)
-    if not path.is_absolute() or not path.parent.is_dir():
-        raise AgentError("State database requires an existing absolute directory")
+    try:
+        path = secure_state_db(state_db, create=True)
+    except StateError:
+        raise AgentError("Insecure local removal state") from None
     try:
         with sqlite3.connect(str(path), timeout=15) as conn:
             conn.execute("PRAGMA synchronous=FULL")
