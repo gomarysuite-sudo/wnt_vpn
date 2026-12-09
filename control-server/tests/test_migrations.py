@@ -26,15 +26,15 @@ def test_fresh_migration_matches_models(monkeypatch, tmp_path):
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0003_peer_intents"
     finally:
         engine.dispose()
-    # Security policy: downgrade must refuse to remove mandatory MFA.
+    # Security policy: downgrade must not discard pending peer removals.
     import pytest
-    with pytest.raises(RuntimeError, match="mandatory MFA"):
+    with pytest.raises(RuntimeError, match="peer-intent records"):
         command.downgrade(config, "base")
     engine = create_engine(url)
     try:
         from sqlalchemy import text
         with engine.connect() as conn:
-            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0002_admin_mfa"
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0003_peer_intents"
         assert set(Base.metadata.tables) <= set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
