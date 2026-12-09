@@ -12,6 +12,7 @@ on:
       - feature/signed-removal-receipts
       - feature/pinned-node-identities
       - feature/mtls-staged-job-dispatcher
+      - feature/mtls-receipt-upload
       - develop
     paths:
       - 'control-server/**'

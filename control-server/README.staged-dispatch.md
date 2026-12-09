@@ -78,3 +78,37 @@ GET /v1/agent/<VPS_UUID>/next:
   command; no real VPS or tunnel operation is exercised by this dispatcher.
 - A true end-to-end remote MVP needs a security review, real disposable VPS
   tests and controls against reintroducing a removed peer on interface restart.
+
+## Opt-in POST of signed live-operation receipts
+
+A test VPS can now submit a previously generated Ed25519-signed receipt
+using mTLS to POST /v1/agent/{SERVER_UUID}/receipts. Unlike GET /next, this
+operation records a signed observation in the database, but **never alters
+the desired remove operation, confirms durable revocation, or runs a VPN
+command**.
+
+At the TLS boundary, the dispatcher first authenticates the client certificate
+against the exact VPS UUID and the locally enrolled SHA256 certificate
+fingerprint. The request must have exactly one Content-Length header (between
+1 and 16384), Content-Type application/json, no transfer encoding or compressed
+content. Every receipt must independently verify against the Ed25519 PUBLIC
+receipt key registered under the same VPS UUID in the Control Server database.
+Expired, stale, unsigned, mismatched and repeated receipts are rejected. Only
+a successful import returns HTTP 201 and a minimal acknowledgment with status
+live_removal_observed_only. No peer key or raw receipt is echoed.
+
+To test manually, securely enroll the VPS receipt signing public key using
+wnt_control.node_identity_cli on the controller, and run from the agent:
+
+    python3 -m wnt_agent.upload_cli \
+      --controller https://localhost:8443 \
+      --server-id SERVER_UUID \
+      --ca-cert /private/ca.pem \
+      --client-cert /private/node.pem \
+      --client-key /private/node-key.pem \
+      --receipt /private/agent-signed-result.json
+
+This remains **loopback-only**. Uploads are manual, not a background workflow,
+and real VPS connectivity, protection against forged/compromised operators,
+certificate/key rotation and persistent server config reconciliation are not
+yet implemented or tested.
