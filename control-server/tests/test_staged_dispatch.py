@@ -292,3 +292,166 @@ def test_cannot_bind_test_dispatch_to_public_network(env):
     with pytest.raises(DispatchError, match="loopback"):
         LoopbackMTLSDispatcher(dispatcher, env["ca"], env["server_cert"],
                                env["server_key"], bind_host="0.0.0.0")
+
+
+# Signed receipt upload exercises real localhost mutual TLS, signed VPS
+# observations, database-pinned Ed25519 verification, and replay rejection.
+
+from urllib import error, request
+
+from wnt_agent.core import VerifiedRemoval
+from wnt_agent.receipt import sign_live_removal_receipt
+from wnt_agent.upload import UploadError, read_signed_receipt, upload_signed_receipt
+from wnt_control.db import AgentReceipt
+from wnt_control.node_identity import enroll_node_identity
+
+
+def _receipt_for_node(env, *, private_signer=None, pinned_signer=None,
+                      status="removed_from_live_interface"):
+    node_signer = private_signer or Ed25519PrivateKey.generate()
+    if pinned_signer is None:
+        pinned_signer = node_signer
+    pinned = pinned_signer.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    enroll_node_identity(env["db"], env["server_id"], pinned)
+    now = int(time.time())
+    job = VerifiedRemoval(
+        env["intent_id"], env["server_id"], 2, env["public_key"], now + 120)
+    receipt = sign_live_removal_receipt(
+        job, {"intent_id": env["intent_id"], "revision": 2, "status": status},
+        private_pem(node_signer), now=now)
+    path = env["stage"].parent / "signed-receipt.json"
+    path.write_bytes(receipt)
+    os.chmod(path, 0o600)
+    return path
+
+
+def _upload(env, origin, receipt_path, *, wrong_cert=False):
+    return upload_signed_receipt(
+        origin, env["server_id"], env["ca"],
+        env["other_cert"] if wrong_cert else env["client_cert"],
+        env["other_key"] if wrong_cert else env["client_key"], receipt_path)
+
+
+def test_real_mtls_signed_receipt_delivery_and_database_ack(env, live_server):
+    receipt = _receipt_for_node(env)
+    origin, _ = live_server(env)
+    result = _upload(env, origin, receipt)
+    assert result == {
+        "intent_id": env["intent_id"],
+        "server_id": env["server_id"],
+        "revision": 2,
+        "status": "live_removal_observed_only",
+        "result_status": "removed_from_live_interface",
+    }
+    with env["db"].session() as session:
+        recorded = session.get(AgentReceipt, (env["intent_id"], 2))
+        assert recorded is not None
+        assert recorded.server_id == env["server_id"]
+        # A receipt is only a signed observation, not durable peer revocation.
+        assert session.get(PeerIntent, env["intent_id"]).desired_action == "remove"
+
+
+def test_replayed_signed_receipt_is_rejected_without_new_record(env, live_server):
+    receipt = _receipt_for_node(env)
+    origin, _ = live_server(env)
+    assert _upload(env, origin, receipt)["status"] == "live_removal_observed_only"
+    with pytest.raises(UploadError, match="rejected"):
+        _upload(env, origin, receipt)
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is not None
+
+
+def test_node_certificate_must_match_uploaded_vps_receipt(env, live_server):
+    receipt = _receipt_for_node(env)
+    origin, _ = live_server(env)
+    with pytest.raises(UploadError, match="rejected"):
+        _upload(env, origin, receipt, wrong_cert=True)
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is None
+
+
+def test_signed_receipt_from_wrong_ed25519_node_rejected(env, live_server):
+    private_signer = Ed25519PrivateKey.generate()
+    trusted_signer = Ed25519PrivateKey.generate()
+    receipt = _receipt_for_node(env, private_signer=private_signer,
+                                pinned_signer=trusted_signer)
+    origin, _ = live_server(env)
+    with pytest.raises(UploadError, match="rejected"):
+        _upload(env, origin, receipt)
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is None
+
+
+@pytest.mark.parametrize("change", ["revision", "action", "public_key"])
+def test_stale_or_reenabled_intent_rejects_receipt(env, live_server, change):
+    receipt = _receipt_for_node(env)
+    origin, _ = live_server(env)
+    with env["db"].session.begin() as s:
+        intent = s.get(PeerIntent, env["intent_id"])
+        if change == "revision":
+            intent.revision = 3
+        elif change == "action":
+            intent.desired_action = "add"
+        else:
+            import base64
+            intent.public_key = base64.b64encode(b"\x56" * 32).decode()
+    with pytest.raises(UploadError, match="rejected"):
+        _upload(env, origin, receipt)
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is None
+
+
+def test_receipt_file_permissions_and_symlink_are_checked_before_network(env, live_server):
+    receipt = _receipt_for_node(env)
+    origin, _ = live_server(env)
+    os.chmod(receipt, 0o644)
+    with pytest.raises(UploadError, match="securely"):
+        _upload(env, origin, receipt)
+    os.chmod(receipt, 0o600)
+    link = env["stage"].parent / "signed-receipt-symlink.json"
+    link.symlink_to(receipt)
+    with pytest.raises(UploadError):
+        _upload(env, origin, link)
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is None
+
+
+def test_receipt_cannot_be_submitted_under_another_server_id(env, live_server):
+    receipt = _receipt_for_node(env)
+    with pytest.raises(UploadError):
+        upload_signed_receipt(
+            "https://localhost:443", str(uuid4()), env["ca"],
+            env["client_cert"], env["client_key"], receipt)
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is None
+
+
+def test_oversized_receipt_rejected_before_http(env, live_server):
+    receipt = _receipt_for_node(env)
+    receipt.write_bytes(b"x" * 16385)
+    os.chmod(receipt, 0o600)
+    origin, _ = live_server(env)
+    with pytest.raises(UploadError):
+        _upload(env, origin, receipt)
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is None
+
+
+def test_http_upload_rejects_oversized_body_and_wrong_media_type(env, live_server):
+    from wnt_agent.pull import _tls_context
+    origin, _ = live_server(env)
+    tls = _tls_context(env["ca"], env["client_cert"], env["client_key"])
+    opener = request.build_opener(
+        request.ProxyHandler({}), request.HTTPSHandler(context=tls))
+    url = origin + f"/v1/agent/{env['server_id']}/receipts"
+    for body, media, code in (
+        (b"x" * 16385, "application/json", 413),
+        (b"{}", "text/plain", 415),
+        (b"{}", "application/json", 409),
+    ):
+        req = request.Request(url, data=body, method="POST",
+                              headers={"Content-Type": media})
+        with pytest.raises(error.HTTPError) as caught:
+            opener.open(req, timeout=5)
+        assert caught.value.code == code
