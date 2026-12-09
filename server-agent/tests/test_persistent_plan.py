@@ -389,3 +389,186 @@ def test_lab_only_cli_scope_rejects_nonlab_path_and_symlink_escape(tmp_path):
     symlink.symlink_to(outside)
     with pytest.raises(PlanError, match="lab paths"):
         _lab_scope(tmp_path, symlink)
+
+
+# No-start gate integration: the protected on-disk config can be reviewed
+# after the lab-only installer, and any restored revoked peer must fail before
+# a future external service manager could load the file.
+from wnt_agent.startup_gate import StartupGateError, check_prestart_snapshot
+from wnt_agent.startup_gate_cli import main as startup_gate_main
+
+
+def _install_clean_lab_config(env):
+    ledger, active, candidate, runner = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, candidate)
+    backup = candidate.parent / "reviewed-original.conf"
+    guarded_install_candidate(
+        ledger, POLICY, SERVER, active, candidate, backup,
+        staged["original_sha256"], staged["candidate_sha256"], execute=True)
+    return ledger, active, staged, runner
+
+
+def test_prestart_blocks_revoked_key_in_original_persistent_config(env):
+    ledger, active, output, runner = env
+    digest = hashlib.sha256(active.read_bytes()).hexdigest()
+    with pytest.raises(StartupGateError, match="Revoked peer"):
+        check_prestart_snapshot(ledger, POLICY, SERVER, active, digest)
+    assert not output.exists()
+    assert len(runner.calls) == 3
+
+
+def test_prestart_passes_clean_lab_candidate_without_starting_vpn(env):
+    ledger, active, staged, runner = _install_clean_lab_config(env)
+    report = check_prestart_snapshot(
+        ledger, POLICY, SERVER, active, staged["candidate_sha256"])
+    assert report == {
+        "status": "local_snapshot_clean_no_start_performed",
+        "server_id": SERVER,
+        "interface": "awg0",
+        "config_sha256": staged["candidate_sha256"],
+        "locally_revoked_keys_checked": 1,
+        "stale_peer_sections": 0,
+        "vpn_started": False,
+    }
+    # Three calls occurred in the separate signed local removal setup;
+    # neither disk installation nor startup audit touches the live interface.
+    assert len(runner.calls) == 3
+
+
+def test_mock_restart_stays_clean_then_restored_source_blocks_next_check(env):
+    ledger, active, staged, runner = _install_clean_lab_config(env)
+    # This is intentionally a FILE-ONLY restart simulation, not kernel wg.
+    def peer_keys_on_mock_start(data):
+        return [
+            line.split("=", 1)[1].strip()
+            for line in data.decode().splitlines()
+            if line.lstrip().startswith("PublicKey")
+        ]
+    assert PEER not in peer_keys_on_mock_start(active.read_bytes())
+    assert OTHER in peer_keys_on_mock_start(active.read_bytes())
+    assert check_prestart_snapshot(
+        ledger, POLICY, SERVER, active, staged["candidate_sha256"]
+    )["vpn_started"] is False
+    # Another privileged config manager might restore stale config later.
+    active.write_bytes(config())
+    os.chmod(active, 0o600)
+    with pytest.raises(StartupGateError, match="Revoked peer"):
+        check_prestart_snapshot(
+            ledger, POLICY, SERVER, active,
+            hashlib.sha256(active.read_bytes()).hexdigest())
+    assert len(runner.calls) == 3
+
+
+def test_prestart_refuses_config_hash_drift_even_if_revoked_key_absent(env):
+    ledger, active, staged, _ = _install_clean_lab_config(env)
+    active.write_bytes(active.read_bytes() + b"# unauthorized external edit\n")
+    with pytest.raises(StartupGateError, match="changed"):
+        check_prestart_snapshot(
+            ledger, POLICY, SERVER, active, staged["candidate_sha256"])
+
+
+@pytest.mark.parametrize("line", [
+    "PreUp = /usr/bin/awg set awg0 peer BAD remove",
+    "PostUp = /usr/bin/awg set awg0 peer BAD add",
+    "PreDown = true",
+    "PostDown = true",
+    "Include = /tmp/external.conf",
+    "PostStart = weird",
+])
+def test_prestart_rejects_executable_hooks_and_unrecognized_directives(env, line):
+    ledger, active, staged, _ = _install_clean_lab_config(env)
+    contents = active.read_bytes().replace(
+        b"[Interface]\n", ("[Interface]\n" + line + "\n").encode())
+    active.write_bytes(contents)
+    with pytest.raises(PlanError, match="unsupported|forbidden|includes"):
+        check_prestart_snapshot(
+            ledger, POLICY, SERVER, active,
+            hashlib.sha256(contents).hexdigest())
+
+
+def test_prestart_rejects_saveconfig_true_in_clean_file(env):
+    ledger, active, _, _ = _install_clean_lab_config(env)
+    contents = active.read_bytes().replace(b"SaveConfig = false", b"SaveConfig = true")
+    active.write_bytes(contents)
+    with pytest.raises(PlanError, match="SaveConfig"):
+        check_prestart_snapshot(
+            ledger, POLICY, SERVER, active,
+            hashlib.sha256(contents).hexdigest())
+
+
+def test_prestart_refuses_deleted_or_corrupt_applied_removals_ledger(env):
+    ledger, active, staged, _ = _install_clean_lab_config(env)
+    with sqlite3.connect(ledger) as c:
+        c.execute("DELETE FROM applied_removals")
+        c.commit()
+    with pytest.raises(PlanError, match="No signed"):
+        check_prestart_snapshot(
+            ledger, POLICY, SERVER, active, staged["candidate_sha256"])
+
+
+def test_prestart_refuses_symlinked_or_world_readable_config(env):
+    ledger, active, staged, _ = _install_clean_lab_config(env)
+    os.chmod(active, 0o644)
+    with pytest.raises(PlanError, match="owner-private"):
+        check_prestart_snapshot(
+            ledger, POLICY, SERVER, active, staged["candidate_sha256"])
+    os.chmod(active, 0o600)
+    linked = active.parent / "linked-awg0.conf"
+    linked.symlink_to(active)
+    with pytest.raises(PlanError):
+        check_prestart_snapshot(
+            ledger, POLICY, SERVER, linked, staged["candidate_sha256"])
+
+
+def test_prestart_refuses_wrong_server_id_or_unsupported_policy(env):
+    ledger, active, staged, _ = _install_clean_lab_config(env)
+    with pytest.raises(PlanError, match="not mapped"):
+        check_prestart_snapshot(
+            ledger, POLICY, str(uuid4()), active, staged["candidate_sha256"])
+    with pytest.raises(PlanError, match="not mapped"):
+        check_prestart_snapshot(
+            ledger, {}, SERVER, active, staged["candidate_sha256"])
+
+
+def test_prestart_missing_or_duplicate_interface_privatekey(env):
+    ledger, active, staged, _ = _install_clean_lab_config(env)
+    contents = active.read_bytes().replace(
+        b"PrivateKey = THIS_IS_NOT_A_REAL_PRIVATE_KEY\n", b"")
+    active.write_bytes(contents)
+    with pytest.raises(StartupGateError, match="private interface key"):
+        check_prestart_snapshot(
+            ledger, POLICY, SERVER, active, hashlib.sha256(contents).hexdigest())
+    contents = (active.read_bytes().replace(
+        b"[Interface]\n", b"[Interface]\nPrivateKey = fake1\nPrivateKey = fake2\n"))
+    active.write_bytes(contents)
+    with pytest.raises(StartupGateError, match="private interface key"):
+        check_prestart_snapshot(
+            ledger, POLICY, SERVER, active, hashlib.sha256(contents).hexdigest())
+
+
+def test_prestart_cli_prints_only_safe_summary_and_never_starts(env, monkeypatch, capsys):
+    import sys
+    ledger, active, staged, runner = _install_clean_lab_config(env)
+    # The helper in persistent_install_cli checks an owner-private /tmp tree.
+    labroot = ledger.parent
+    policy_path = labroot / "trusted-policy.json"
+    policy_path.write_text(json.dumps({
+        "version": 1,
+        "servers": {
+            SERVER: {"interface": "awg0", "tool": "/usr/bin/awg"},
+        },
+    }))
+    os.chmod(policy_path, 0o600)
+    args = [
+        "wnt-startup-gate", "--sandbox-root", str(labroot),
+        "--policy", str(policy_path), "--state-db", str(ledger),
+        "--server-id", SERVER, "--config", str(active),
+        "--expected-sha256", staged["candidate_sha256"],
+    ]
+    monkeypatch.setattr(sys, "argv", args)
+    startup_gate_main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "local_snapshot_clean_no_start_performed"
+    assert result["vpn_started"] is False
+    assert "PrivateKey" not in str(result) and PEER not in str(result)
+    assert len(runner.calls) == 3
