@@ -167,3 +167,63 @@ imports, stale revisions and wrong node signatures are rejected.
 This command **does not execute VPN commands**, run automatically, or prove
 that a removed peer cannot return after tunnel restart. Both the fetch and
 receipt endpoints remain localhost-only development prototypes.
+
+
+## One-shot signed reconciliation (development test only)
+
+A single manual command can now connect the existing **test-only loopback
+control server** to the agent workflow:
+
+1. Fetch an Ed25519-verified, short-lived, removal-only job over outbound mTLS.
+2. Default to DRY RUN: validate the signed job and authorized local interface,
+   but do not invoke WireGuard/AmneziaWG or write a receipt.
+3. On explicit opt-in, require a trusted local private signing key, an
+   owner-private local ledger, and an unused owner-private receipt output path
+   **before** attempting any live peer change.
+4. Remove the peer only from the allowed running interface via the existing
+   authenticated, allowlisted removal primitive. Recheck live peer absence.
+5. Sign an Ed25519 receipt, persist it locally before upload, and POST it over
+   mTLS to the controller, accepting only a matching live-observation ACK.
+
+There is NO background loop, no system service and no remote VPS support.
+`run_once` rejects any controller origin other than **HTTPS localhost**.
+Even successful test acknowledgements are labelled
+`live_removal_observed_only`, never `permanently_revoked`.
+The original signed command, private keys and tunnel configuration are
+never uploaded as part of the receipt.
+
+### Manual dry run
+
+    python3 -m wnt_agent.cycle_cli \
+      --controller https://localhost:8443 \
+      --server-id SERVER_UUID \
+      --ca-cert /private/controller-ca.pem \
+      --client-cert /private/node-client.pem \
+      --client-key /private/node-client-key.pem \
+      --controller-signing-key /private/controller-job-signing-pub.pem \
+      --policy /private/allowed-interfaces.json \
+      --state-db /private/state/revocations.sqlite
+
+Only on disposable localhost test interfaces, the privileged operator may
+append these three arguments to enable one **signed removal** (never an add):
+
+    --apply --i-understand-test-only \
+      --node-receipt-key /private/node-receipt-signing-key.pem \
+      --receipt-output /private/outbox/receipt-unique.json
+
+The CLI refuses privileged execution without explicit approval and a local
+root invocation. Keep keys owner-only and folders mode 0700. A new receipt
+is created only once; the process never overwrites it.
+
+If the live peer was removed but the server rejects an ACK or network
+delivery fails, the locally saved signed receipt remains in the outbox for
+**operator review and manual retry** through upload_cli. Do not retry
+privileged removal automatically or discard the unsigned status.
+
+### Known limits
+
+This is only an integration test harness with a fake wg/awg runner in CI.
+There is no production deployment, node lifecycle automation, unattended
+retries, remote socket exposure, or durable persistent VPN config removal.
+A peer could be restored by a VPN restart. Test on a disposable VPS and
+perform a security review before designing any production reconciler.
