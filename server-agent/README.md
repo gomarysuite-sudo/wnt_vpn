@@ -278,3 +278,52 @@ controlled installation. External config managers, parallel writes, service
 restart order, SaveConfig and live-peer re-adds require independent tests.
 This first implementation purposely does not install persistent changes on
 a VPS or run any privileged command.
+
+
+## Reviewed persistent candidate installation — LAB COPY only
+
+A separate guarded installer now tests the next persistent-config step on
+**disposable test copies**, not on the real /etc/wireguard or /etc/amnezia
+configuration. Its CLI requires an owner-private sandbox under /tmp and will
+refuse any source outside that test sandbox.
+
+The operator must provide the original and candidate SHA256 hashes reported
+by persistent_plan_cli. The installer will:
+- Revalidate the exact source and candidate hashes and compare the candidate
+  against a freshly recomputed removal from the trusted signed-removal ledger.
+- Fail if the active source has changed since review, the candidate includes
+  even one unrelated change, the server is unapproved, or the backup exists.
+- Refuse a SaveConfig=true source and other unsupported/malformed configs.
+- In dry-run mode (default) make **no backup and no config changes**.
+- With explicit lab-only --apply and privileged invocation, retain an
+  exclusive 0600 backup, fsync it, write a private temporary file, replace the
+  sandbox source atomically, fsync the config directory and verify SHA256.
+- **Never** call wg/awg/wg-quick, restart systemd or modify active tunnel state.
+
+Example on an *isolated copied config*:
+
+    python3 -m wnt_agent.persistent_install_cli \
+      --sandbox-root /tmp/wnt-local-lab \
+      --policy /tmp/wnt-local-lab/policy.json \
+      --server-id SERVER_UUID \
+      --state-db /tmp/wnt-local-lab/state/removals.sqlite \
+      --config /tmp/wnt-local-lab/config/awg0.conf \
+      --candidate /tmp/wnt-local-lab/candidates/awg0-reviewed.conf \
+      --backup /tmp/wnt-local-lab/backups/awg0-original.conf \
+      --original-sha256 ORIGINAL_CHECKSUM \
+      --candidate-sha256 REVIEWED_CHECKSUM
+
+To replace **only the local test copy**, append:
+
+    --apply --i-understand-lab-only
+
+The operation preserves sensitive interface keys in both the candidate and
+backup; never publish them. The file-swap lock only coordinates WNT installer
+instances, not unrelated privileged config management tools. The backup must
+be protected, tested and preserved for operator-led recovery.
+
+**Not durable VPN revocation:** no real VPS has been touched, the live
+interface is not changed, service restart ordering is untested, external
+config managers may still restore removed peers and SaveConfig behavior
+must be validated for each real VPS platform. Do not copy the CLI into a
+production startup service or use it against real /etc configs.
