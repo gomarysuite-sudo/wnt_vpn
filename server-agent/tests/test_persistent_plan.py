@@ -424,3 +424,56 @@ def test_permission_failure_closes_temporary_descriptor(monkeypatch, env):
     assert active.read_bytes() == original
     assert backup.read_bytes() == original
     assert not list(active.parent.glob(".wnt-*.conf.tmp"))
+
+
+@pytest.mark.parametrize("disk_state, expected", [
+    ("original", "original_present_review_required"),
+    ("candidate", "candidate_present_durability_unverified"),
+    ("unexpected", "unexpected_config_manual_review"),
+])
+def test_read_only_install_recovery(env, disk_state, expected):
+    from wnt_agent.persistent_recovery import assess_install
+
+    ledger, active, output, runner = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    backup = output.parent / "recovery-original.conf"
+    guarded_install_candidate(
+        ledger, POLICY, SERVER, active, output, backup,
+        staged["original_sha256"], staged["candidate_sha256"], execute=True)
+    if disk_state == "original":
+        active.write_bytes(backup.read_bytes())
+    elif disk_state == "unexpected":
+        active.write_bytes(output.read_bytes() + b"# unexpected edit\n")
+    before = active.read_bytes()
+    backup_before = backup.read_bytes()
+    outcome = assess_install(
+        ledger, POLICY, SERVER, active, backup,
+        staged["original_sha256"], staged["candidate_sha256"])
+    assert outcome["status"] == expected
+    assert outcome["backup_verified"] is True
+    assert outcome["configuration_modified"] is False
+    assert outcome["live_state_verified"] is False
+    assert outcome["durability_verified"] is False
+    assert active.read_bytes() == before
+    assert backup.read_bytes() == backup_before
+    assert len(runner.calls) == 3
+
+
+def test_recovery_rejects_tampered_backup_and_review_hash(env):
+    from wnt_agent.persistent_recovery import assess_install
+
+    ledger, active, output, _ = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    backup = output.parent / "recovery-original.conf"
+    guarded_install_candidate(
+        ledger, POLICY, SERVER, active, output, backup,
+        staged["original_sha256"], staged["candidate_sha256"], execute=True)
+    before = active.read_bytes()
+    with pytest.raises(PlanError, match="current removal ledger"):
+        assess_install(ledger, POLICY, SERVER, active, backup,
+                       staged["original_sha256"], "0" * 64)
+    backup.write_bytes(backup.read_bytes() + b"# tampered\n")
+    with pytest.raises(PlanError, match="Backup does not match"):
+        assess_install(ledger, POLICY, SERVER, active, backup,
+                       staged["original_sha256"], staged["candidate_sha256"])
+    assert active.read_bytes() == before
