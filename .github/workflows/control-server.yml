@@ -11,6 +11,7 @@ on:
       - feature/offline-signed-removal-export
       - feature/signed-removal-receipts
       - feature/pinned-node-identities
+      - feature/mtls-staged-job-dispatcher
       - develop
     paths:
       - 'control-server/**'
