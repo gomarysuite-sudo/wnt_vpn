@@ -142,3 +142,28 @@ management, or automatic receipt delivery. Do not configure production DNS,
 VPS access or privilege escalation based on this code. A test-only localhost
 mTLS fixture generates disposable certificates and verifies that a client
 certificate, dedicated CA and signed removal job are all required.
+
+## Signed live-removal receipt upload (manual development only)
+
+The optional upload CLI can now POST an **already locally signed** removal
+receipt to the test-only Control Server mTLS dispatcher. The agent checks its
+own protected receipt file and the expected VPS UUID before sending, uses the
+same private CA/client TLS identity as its outbound job fetcher, and requires
+a bounded matching HTTP 201 JSON acknowledgment.
+
+    python3 -m wnt_agent.upload_cli \
+      --controller https://localhost:8443 \
+      --server-id SERVER_UUID \
+      --ca-cert /etc/wnt-agent/private/controller-ca.pem \
+      --client-cert /etc/wnt-agent/private/node-client.pem \
+      --client-key /etc/wnt-agent/private/node-client-key.pem \
+      --receipt /var/lib/wnt-agent/outbox/signed-result.json
+
+The controller must independently have pinned the agent receipt-signing
+**public Ed25519 key** to that VPS via its existing local operator CLI.
+A matching mTLS client certificate alone is not sufficient. Duplicate receipt
+imports, stale revisions and wrong node signatures are rejected.
+
+This command **does not execute VPN commands**, run automatically, or prove
+that a removed peer cannot return after tunnel restart. Both the fetch and
+receipt endpoints remain localhost-only development prototypes.

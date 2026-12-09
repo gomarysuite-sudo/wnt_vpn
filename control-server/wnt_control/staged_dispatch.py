@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .db import PeerIntent
+from .agent_receipts import ReceiptError
+from .node_identity import import_with_pinned_identity
 
 
 MAX_JOB_BYTES = 16384
@@ -199,8 +201,8 @@ class StagedJobDispatcher:
             _canonical({"version": 1, "nodes": allowed_client_certs}))
         self.controller_public_key_pem = controller_public_key_pem
 
-    def get_for_node(self, node_id, peer_cert_der, *, now=None):
-        """Return signed removal bytes or None. Never send a job to another node."""
+    def authorize_node(self, node_id, peer_cert_der):
+        """Require BOTH TLS client authentication and per-node exact cert binding."""
         _uuid(node_id)
         if not isinstance(peer_cert_der, bytes) or not peer_cert_der:
             raise ForbiddenNode("Client certificate required")
@@ -208,6 +210,10 @@ class StagedJobDispatcher:
         observed = hashlib.sha256(peer_cert_der).hexdigest()
         if expected is None or not hmac.compare_digest(expected, observed):
             raise ForbiddenNode("Client certificate not registered for VPS")
+
+    def get_for_node(self, node_id, peer_cert_der, *, now=None):
+        """Return signed removal bytes or None. Never send a job to another node."""
+        self.authorize_node(node_id, peer_cert_der)
         raw = _read_staged(self.staging_directory, node_id)
         if raw is None:
             return None
@@ -221,6 +227,11 @@ class StagedJobDispatcher:
                     or intent.revision != payload["revision"]):
                 raise DispatchError("Staged job no longer matches desired state")
         return raw
+
+    def import_node_receipt(self, node_id, peer_cert_der, signed_receipt, *, now=None):
+        """Trust separate Ed25519 receipt key pinned to the same TLS-authenticated node."""
+        self.authorize_node(node_id, peer_cert_der)
+        return import_with_pinned_identity(self.db, signed_receipt, node_id, now=now)
 
 
 class _DispatchHandler(BaseHTTPRequestHandler):
@@ -259,7 +270,50 @@ class _DispatchHandler(BaseHTTPRequestHandler):
         return self._reply(200, signed)
 
     def do_POST(self):
-        return self._reply(405)
+        prefix = "/v1/agent/"
+        suffix = "/receipts"
+        if not self.path.startswith(prefix) or not self.path.endswith(suffix):
+            return self._reply(404)
+        node_id = self.path[len(prefix):-len(suffix)]
+        try:
+            cert = self.connection.getpeercert(binary_form=True)
+            self.server.dispatcher.authorize_node(node_id, cert)
+        except ForbiddenNode:
+            return self._reply(403)
+        except DispatchError:
+            return self._reply(503)
+        except Exception:
+            return self._reply(503)
+
+        # Strict framing. No chunked, compressed, missing, or duplicate length.
+        lengths = self.headers.get_all("Content-Length", [])
+        if (len(lengths) != 1 or not lengths[0].isascii() or
+                not lengths[0].isdigit() or self.headers.get("Transfer-Encoding") or
+                self.headers.get("Content-Encoding", "identity").lower() != "identity"):
+            return self._reply(400)
+        size = int(lengths[0])
+        if size <= 0 or size > MAX_JOB_BYTES:
+            return self._reply(413)
+        if self.headers.get("Content-Type", "").strip().lower() != "application/json":
+            return self._reply(415)
+        try:
+            self.connection.settimeout(4.0)
+            raw = self.rfile.read(size)
+        except (OSError, TimeoutError):
+            return self._reply(400)
+        if len(raw) != size:
+            return self._reply(400)
+        try:
+            recorded = self.server.dispatcher.import_node_receipt(node_id, cert, raw)
+        except ForbiddenNode:
+            return self._reply(403)
+        except ReceiptError:
+            # Includes stale, forged, replayed and expired receipts: fail closed.
+            return self._reply(409)
+        except Exception:
+            return self._reply(503)
+        result = json.dumps(recorded, sort_keys=True, separators=(",", ":")).encode("ascii")
+        return self._reply(201, result)
 
     def log_message(self, format, *args):
         # No IPs, peer IDs or full URLs are logged by this test dispatcher.
