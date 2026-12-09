@@ -8,6 +8,7 @@ on:
       - feature/mtls-agent-pull-client
       - feature/mtls-receipt-upload
       - feature/agent-one-shot-reconciliation
+      - feature/persistent-peer-config-plan
       - develop
     paths:
       - 'server-agent/**'

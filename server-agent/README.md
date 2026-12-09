@@ -227,3 +227,54 @@ There is no production deployment, node lifecycle automation, unattended
 retries, remote socket exposure, or durable persistent VPN config removal.
 A peer could be restored by a VPN restart. Test on a disposable VPS and
 perform a security review before designing any production reconciler.
+
+
+## Persistent VPN peer configuration — offline candidate only
+
+The live-interface reconciler can remove restored peers while it is running,
+but a wg-quick/awg-quick restart may restore peers present in its persistent
+config. This milestone adds an **offline, candidate-only** editor for
+traditional [Interface] and [Peer] wg-quick/awg-quick files.
+
+Its authorization input is the owner-protected local SQLite ledger created by
+the **previously verified and successfully applied** signed removal command.
+It cannot invent a new revoked key from a CLI argument or remove unrelated
+peers. The operator must supply an exact local UUID-to-interface allowlist,
+an existing <interface>.conf source, and an unused candidate path.
+
+    python3 -m wnt_agent.persistent_plan_cli \
+      --policy /private/agent/policy.json \
+      --server-id SERVER_UUID \
+      --state-db /private/state/removals.sqlite \
+      --config /private/config/awg0.conf \
+      --candidate /private/candidates/awg0-reviewed.conf
+
+The source is **never overwritten or restarted**. The output is a new
+owner-only file (mode 0600) in an owner-only directory (0700).
+It retains the original interface PrivateKey, PresharedKeys, address,
+hooks and all non-revoked peers verbatim. It may therefore contain
+**highly sensitive private key material**. Never share, log, commit
+or upload the generated candidate to the public internet.
+
+The CLI reports only a status, server UUID, interface name, count of removed
+[Peer] sections and SHA256 checksums for the input/candidate. No private
+or public peer keys are printed.
+
+Safety restrictions:
+- Refuses malformed files, duplicate/missing peer public keys, unknown
+  config sections, external include directives, overlong files and lines.
+- Refuses SaveConfig=true or any non-false SaveConfig setting because
+  wg-quick/awg-quick can overwrite file edits when taking the interface down.
+- Refuses symlinked, group/world-readable or hardlinked source files and
+  insecure source/output directories. Existing output is never overwritten.
+- Refuses missing/corrupt signed-removal ledger records, unrelated server
+  UUIDs, ambiguous duplicates and configurations with no target peers.
+- No config installation, systemd restart, DNS, IPv6 or Kill Switch change.
+  There is **no claim of durable VPN revocation at this stage**.
+
+The operator must review the candidate and check the original file's
+SHA256 against the reported checksum immediately before a separate, carefully
+controlled installation. External config managers, parallel writes, service
+restart order, SaveConfig and live-peer re-adds require independent tests.
+This first implementation purposely does not install persistent changes on
+a VPS or run any privileged command.
