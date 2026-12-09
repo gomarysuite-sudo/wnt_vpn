@@ -83,15 +83,21 @@ def test_revoked_peer_stays_absent_after_interface_recreation(tmp_path):
     def peers():
         return set(command(WG, "show", IFACE, "peers").split())
 
+    def load_config(path):
+        # Feed the exact persisted bytes via standard input. The wg executable
+        # does not need access to the private pytest temporary directory.
+        command(WG, "setconf", IFACE, "/dev/stdin",
+                input_text=path.read_bytes().decode("ascii"))
+
     def recreate(path):
         command(IP, "link", "delete", "dev", IFACE)
         command(IP, "link", "add", "dev", IFACE, "type", "wireguard")
-        command(WG, "setconf", IFACE, str(path))
+        load_config(path)
 
     command(IP, "link", "add", "dev", IFACE, "type", "wireguard")
     try:
         # Keep interface down: no addressing, routing, endpoints or traffic.
-        command(WG, "setconf", IFACE, str(active))
+        load_config(active)
         assert peers() == {revoked, retained}
         outcome = apply_removal(job, policy, ledger, execute=True)
         assert outcome["status"] == "removed_from_live_interface"
