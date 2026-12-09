@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from wnt_agent.core import canonical, MAX_JSON_BYTES
-from wnt_agent.pull import PullError, fetch_verified_job, write_fetched_job
+from wnt_agent.pull import PullError, fetch_verified_job, read_pinned_controller_key, write_fetched_job
 
 
 NODE = str(uuid4())
@@ -303,3 +303,23 @@ def test_no_proxy_credentials_used(monkeypatch, dispatch_server, tls_material, c
     url, _ = dispatch_server(signed_job(private))
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
     assert fetch(url, tls_material, pub)[1].server_id == NODE
+
+
+def test_pinned_job_signing_public_key_requires_protected_file(tmp_path, controller_signer):
+    _, pub = controller_signer
+    os.chmod(tmp_path, 0o700)
+    path = tmp_path / "controller.pem"
+    path.write_bytes(pub)
+    os.chmod(path, 0o600)
+    assert read_pinned_controller_key(path) == pub
+    os.chmod(path, 0o666)
+    with pytest.raises(PullError, match="Unsafe"):
+        read_pinned_controller_key(path)
+    os.chmod(path, 0o600)
+    link = tmp_path / "controller-link.pem"
+    link.symlink_to(path)
+    with pytest.raises(PullError):
+        read_pinned_controller_key(link)
+    path.write_bytes(b"x" * 4097)
+    with pytest.raises(PullError, match="too large"):
+        read_pinned_controller_key(path)

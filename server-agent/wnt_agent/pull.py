@@ -142,12 +142,29 @@ def fetch_verified_job(base_url, node_id, ca_cert, client_cert, client_key,
     return raw, verified
 
 
+def read_pinned_controller_key(path):
+    """Read trusted Ed25519 public PEM only from a protected local file."""
+    pathname = _safe_file(path, private=False)
+    try:
+        fd = os.open(pathname, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            if os.fstat(fd).st_size > 4096:
+                raise PullError("Controller trust file too large")
+            data = os.read(fd, 4097)
+        finally:
+            os.close(fd)
+    except OSError:
+        raise PullError("Controller trust key unavailable") from None
+    if not data or len(data) > 4096:
+        raise PullError("Invalid controller trust key size")
+    return data
+
+
 def write_fetched_job(output, result):
     """Store verified signed bytes for deliberate *separate* local apply."""
     if result is None:
         return False
-    if (not isinstance(result, tuple) or len(result) != 2 or
-            not isinstance(result[1], object)):
+    if (not isinstance(result, tuple) or len(result) != 2):
         raise PullError("Invalid verified job")
     raw, verified = result
     # Guarantee only verified, typed remove jobs enter the output writer.

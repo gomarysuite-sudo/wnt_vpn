@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 
 from .core import AgentError
-from .pull import PullError, fetch_verified_job, write_fetched_job
+from .pull import PullError, fetch_verified_job, read_pinned_controller_key, write_fetched_job
 
 
 def main():
@@ -20,7 +20,7 @@ def main():
     args = parser.parse_args()
     try:
         # The signing key is public, but must be provisioned from a trusted source.
-        pinned_public = Path(args.controller_signing_key).read_bytes()
+        pinned_public = read_pinned_controller_key(args.controller_signing_key)
         result = fetch_verified_job(
             args.controller, args.server_id, args.ca_cert, args.client_cert,
             args.client_key, pinned_public,
