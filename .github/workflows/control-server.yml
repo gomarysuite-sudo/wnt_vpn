@@ -9,6 +9,7 @@ on:
       - feature/device-access-controls
       - feature/peer-reconciliation-intents
       - feature/offline-signed-removal-export
+      - feature/signed-removal-receipts
       - develop
     paths:
       - 'control-server/**'

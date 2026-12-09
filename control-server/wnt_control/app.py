@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .limits import BodyLimitMiddleware, RateLimiter, RateRule, source_identity
 from .mfa import Mfa
-from .db import Audit, AuthSession, Database, Device, Grant, PeerIntent, Report, Server, User, hasher, now
+from .db import AgentReceipt, Audit, AuthSession, Database, Device, Grant, PeerIntent, Report, Server, User, hasher, now
 from .schemas import CreateUser, DeviceInput, Login, PeerRegistration, ReportInput, ReportStatus, ServerInput, SetEnabled, StatusInput
 
 TOKEN_TTL = 3600
@@ -348,6 +348,25 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
     ):
         intents = s.scalars(select(PeerIntent).order_by(PeerIntent.id).offset(offset).limit(limit))
         return [public_peer_intent(intent) for intent in intents]
+
+    @app.get("/v1/admin/peer-receipts")
+    def admin_peer_receipts(
+        limit: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+        actor: User = Depends(admin),
+        s: Session = Depends(session),
+    ):
+        q = select(AgentReceipt).order_by(AgentReceipt.imported_at.desc(),
+                                           AgentReceipt.intent_id).offset(offset).limit(limit)
+        return [{
+            "intent_id": r.intent_id,
+            "server_id": r.server_id,
+            "revision": r.revision,
+            "status": "live_removal_observed_only",
+            "result_status": r.result_status,
+            "observed_at": r.observed_at,
+            "imported_at": r.imported_at,
+        } for r in s.scalars(q)]
 
     @app.post("/v1/diagnostics", status_code=201)
     def submit_report(data: ReportInput, user: User = Depends(auth), s: Session = Depends(session)):

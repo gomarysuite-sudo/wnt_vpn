@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - feature/server-agent-signed-removal
+      - feature/signed-removal-receipts
       - develop
     paths:
       - 'server-agent/**'
