@@ -327,3 +327,84 @@ def test_device_listing_and_api_revocation(env):
     assert c.post("/v1/diagnostics", headers=alice, json=payload).status_code == 404
     # The current API token is USER scoped, not bound to this device: do not claim tunnel key revocation.
     assert c.get("/v1/auth/me", headers=alice).status_code == 200
+
+
+def _test_public_key(number):
+    import base64
+    return base64.b64encode(bytes([number]) * 32).decode("ascii")
+
+
+def test_peer_intent_is_queued_not_applied(env):
+    c, _ = env
+    master = login(c)
+    alice_id, alice = add_user(c, master, "alice")
+    _, bob = add_user(c, master, "bob")
+    awg = add_server(c, master)
+    other_server = add_server(c, master, "WG 02")
+    device = c.post("/v1/devices", headers=alice, json={"platform": "windows"}).json()["id"]
+    bob_device = c.post("/v1/devices", headers=bob, json={"platform": "android"}).json()["id"]
+    path = f"/v1/devices/{device}/peers/{awg}"
+    pubkey = _test_public_key(19)
+    assert c.post(path, headers=alice, json={"public_key": pubkey}).status_code == 404
+    assert c.put(f"/v1/admin/users/{alice_id}/servers/{awg}", headers=master).status_code == 204
+    assert c.post(path, headers=bob, json={"public_key": pubkey}).status_code == 404
+    assert c.post(f"/v1/devices/{bob_device}/peers/{awg}", headers=bob, json={"public_key": pubkey}).status_code == 404
+    assert c.post(path, headers=alice, json={"public_key": "not-a-public-key"}).status_code == 422
+    assert c.post(path, headers=alice, json={"public_key": _test_public_key(0)}).status_code == 422
+    created = c.post(path, headers=alice, json={"public_key": pubkey})
+    assert created.status_code == 202, created.text
+    assert created.json()["desired_action"] == "add"
+    assert created.json()["applied"] is False
+    assert created.json()["revision"] == 1
+    repeat = c.post(path, headers=alice, json={"public_key": pubkey})
+    assert repeat.status_code == 202 and repeat.json()["id"] == created.json()["id"]
+    assert c.post(path, headers=alice, json={"public_key": _test_public_key(20)}).status_code == 409
+    assert c.get("/v1/admin/peer-intents", headers=alice).status_code == 403
+    listed = c.get("/v1/admin/peer-intents", headers=master).json()
+    assert len(listed) == 1 and listed[0]["public_key"] == pubkey
+    revoke_path = f"/v1/admin/users/{alice_id}/devices/{device}/revoke"
+    revoked = c.post(revoke_path, headers=master)
+    assert revoked.status_code == 200 and revoked.json()["vpn_revocation"] == "pending_agent"
+    intent = c.get("/v1/admin/peer-intents", headers=master).json()[0]
+    assert intent["desired_action"] == "remove" and intent["revision"] == 2 and intent["applied"] is False
+    assert c.post(revoke_path, headers=master).status_code == 200
+    assert c.get("/v1/admin/peer-intents", headers=master).json()[0]["revision"] == 2
+    assert c.post(path, headers=alice, json={"public_key": pubkey}).status_code == 404
+    assert other_server != awg
+
+
+def test_grant_and_user_revocations_queue_peer_removal(env):
+    c, _ = env
+    master = login(c)
+    alice_id, alice = add_user(c, master, "alice")
+    server = add_server(c, master)
+    assert c.put(f"/v1/admin/users/{alice_id}/servers/{server}", headers=master).status_code == 204
+    d1 = c.post("/v1/devices", headers=alice, json={"platform": "windows"}).json()["id"]
+    d2 = c.post("/v1/devices", headers=alice, json={"platform": "android"}).json()["id"]
+    for i, d in enumerate((d1, d2), 1):
+        assert c.post(f"/v1/devices/{d}/peers/{server}", headers=alice,
+                      json={"public_key": _test_public_key(i)}).status_code == 202
+    assert c.delete(f"/v1/admin/users/{alice_id}/servers/{server}", headers=master).status_code == 204
+    intents = c.get("/v1/admin/peer-intents", headers=master).json()
+    assert len(intents) == 2
+    assert all(x["desired_action"] == "remove" and x["revision"] == 2 for x in intents)
+    assert c.put(f"/v1/admin/users/{alice_id}/servers/{server}", headers=master).status_code == 204
+    assert c.post(f"/v1/devices/{d1}/peers/{server}", headers=alice,
+                  json={"public_key": _test_public_key(1)}).status_code == 409
+    assert c.patch(f"/v1/admin/users/{alice_id}", headers=master,
+                   json={"enabled": False}).status_code == 200
+
+
+def test_server_disable_queue_is_persistent(env):
+    c, _ = env
+    master = login(c)
+    alice_id, alice = add_user(c, master, "alice")
+    server = add_server(c, master)
+    c.put(f"/v1/admin/users/{alice_id}/servers/{server}", headers=master)
+    device = c.post("/v1/devices", headers=alice, json={"platform": "android"}).json()["id"]
+    c.post(f"/v1/devices/{device}/peers/{server}", headers=alice,
+           json={"public_key": _test_public_key(33)})
+    assert c.patch(f"/v1/admin/servers/{server}", headers=master,
+                   json={"enabled": False}).status_code == 200
+    intent = c.get("/v1/admin/peer-intents", headers=master).json()[0]
+    assert intent["desired_action"] == "remove" and intent["applied"] is False

@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 
 from .limits import BodyLimitMiddleware, RateLimiter, RateRule, source_identity
 from .mfa import Mfa
-from .db import Audit, AuthSession, Database, Device, Grant, Report, Server, User, hasher, now
-from .schemas import CreateUser, DeviceInput, Login, ReportInput, ReportStatus, ServerInput, SetEnabled, StatusInput
+from .db import Audit, AuthSession, Database, Device, Grant, PeerIntent, Report, Server, User, hasher, now
+from .schemas import CreateUser, DeviceInput, Login, PeerRegistration, ReportInput, ReportStatus, ServerInput, SetEnabled, StatusInput
 
 TOKEN_TTL = 3600
 
@@ -37,7 +37,7 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
     db = Database(database_url)
     mfa = Mfa(mfa_key)
     limiter = RateLimiter(db, rate_limit_key)
-    app = FastAPI(title="WNT Control Server", version="0.3.0", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="WNT Control Server", version="0.4.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db = db
     app.state.limiter = limiter
     app.state.mfa = mfa
@@ -82,6 +82,27 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
 
     def audit(s, actor, action, subject):
         s.add(Audit(actor_id=actor.id, action=action, subject_id=subject))
+
+    def request_peer_removal(intents):
+        """Queue intent changes only; a separately authenticated node agent must apply them."""
+        changed = 0
+        for intent in intents:
+            if intent.desired_action != "remove":
+                intent.desired_action = "remove"
+                intent.revision += 1
+                changed += 1
+        return changed
+
+    def public_peer_intent(intent):
+        return {
+            "id": intent.id,
+            "device_id": intent.device_id,
+            "server_id": intent.server_id,
+            "public_key": intent.public_key,
+            "desired_action": intent.desired_action,
+            "revision": intent.revision,
+            "applied": False,
+        }
 
     @app.get("/health")
     def health():
@@ -162,6 +183,10 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
         user.enabled = data.enabled
         if not data.enabled:
             s.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
+            request_peer_removal(s.scalars(
+                select(PeerIntent).join(Device, PeerIntent.device_id == Device.id)
+                .where(Device.user_id == user.id)
+            ))
         audit(s, actor, "user.enable" if data.enabled else "user.disable", user.id)
         s.commit()
         return public_user(user)
@@ -185,6 +210,8 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
         if not server:
             raise HTTPException(404, "Server not found")
         server.enabled = data.enabled
+        if not data.enabled:
+            request_peer_removal(s.scalars(select(PeerIntent).where(PeerIntent.server_id == server.id)))
         audit(s, actor, "server.enable" if data.enabled else "server.disable", server.id)
         s.commit()
         return public_server(server)
@@ -210,6 +237,10 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
     def revoke_server(user_id: UUID, server_id: UUID, actor: User = Depends(admin), s: Session = Depends(session)):
         grant = s.get(Grant, (str(user_id), str(server_id)))
         if grant:
+            request_peer_removal(s.scalars(
+                select(PeerIntent).join(Device, PeerIntent.device_id == Device.id)
+                .where(Device.user_id == str(user_id), PeerIntent.server_id == str(server_id))
+            ))
             s.delete(grant)
             audit(s, actor, "grant.delete", str(server_id))
             s.commit()
@@ -266,9 +297,57 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
             raise HTTPException(404, "Device not found")
         if device.enabled:
             device.enabled = False
+            request_peer_removal(s.scalars(select(PeerIntent).where(PeerIntent.device_id == device.id)))
             audit(s, actor, "device.revoke", device.id)
             s.commit()
-        return {"id": device.id, "platform": device.platform, "enabled": device.enabled}
+        return {"id": device.id, "platform": device.platform, "enabled": device.enabled,
+                "vpn_revocation": "pending_agent" if s.scalar(
+                    select(PeerIntent.id).where(PeerIntent.device_id == device.id)
+                ) else "not_applicable"}
+
+    @app.post("/v1/devices/{device_id}/peers/{server_id}", status_code=202)
+    def register_peer_intent(
+        device_id: UUID,
+        server_id: UUID,
+        data: PeerRegistration,
+        user: User = Depends(auth),
+        s: Session = Depends(session),
+    ):
+        limiter.require(RateRule("peer-user", user.id, 8, 86400))
+        device = s.get(Device, str(device_id))
+        server = s.get(Server, str(server_id))
+        if not device or device.user_id != user.id or not device.enabled:
+            raise HTTPException(404, "Device not found")
+        if not server or not server.enabled or server.protocol not in ("amneziawg", "wireguard"):
+            raise HTTPException(404, "Compatible server not found")
+        if not s.get(Grant, (user.id, server.id)):
+            raise HTTPException(404, "Server not found")
+        current = s.scalar(select(PeerIntent).where(
+            PeerIntent.device_id == device.id, PeerIntent.server_id == server.id))
+        if current:
+            if current.public_key != data.public_key or current.desired_action != "add":
+                raise HTTPException(409, "Device peer must be reviewed by administrator")
+            return public_peer_intent(current)
+        intent = PeerIntent(device_id=device.id, server_id=server.id,
+                            public_key=data.public_key, desired_action="add")
+        s.add(intent)
+        try:
+            s.flush()
+            s.commit()
+        except IntegrityError:
+            s.rollback()
+            raise HTTPException(409, "Public key already registered") from None
+        return public_peer_intent(intent)
+
+    @app.get("/v1/admin/peer-intents")
+    def admin_peer_intents(
+        limit: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+        actor: User = Depends(admin),
+        s: Session = Depends(session),
+    ):
+        intents = s.scalars(select(PeerIntent).order_by(PeerIntent.id).offset(offset).limit(limit))
+        return [public_peer_intent(intent) for intent in intents]
 
     @app.post("/v1/diagnostics", status_code=201)
     def submit_report(data: ReportInput, user: User = Depends(auth), s: Session = Depends(session)):

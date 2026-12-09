@@ -55,6 +55,18 @@ class Device(Base):
     platform: Mapped[str] = mapped_column(String(16))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
+class PeerIntent(Base):
+    """Desired WireGuard peer state, not evidence that a VPN node applied it."""
+    __tablename__ = "peer_intents"
+    __table_args__ = (UniqueConstraint("device_id", "server_id", name="uq_peer_device_server"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"), nullable=False, index=True)
+    server_id: Mapped[str] = mapped_column(ForeignKey("servers.id", ondelete="CASCADE"), nullable=False, index=True)
+    public_key: Mapped[str] = mapped_column(String(44), nullable=False, unique=True)
+    desired_action: Mapped[str] = mapped_column(String(16), nullable=False, default="add")
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
 class Report(Base):
     __tablename__ = "diagnostic_reports"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
