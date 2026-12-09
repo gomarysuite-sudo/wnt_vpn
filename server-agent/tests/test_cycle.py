@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import wnt_agent.cycle as workflow
 from wnt_agent.core import LocalInterface, VerifiedRemoval
 from wnt_agent.upload import UploadError, read_signed_receipt
+from wnt_agent.cycle_cli import read_local_policy
 
 
 NOW = 2_000_000_000
@@ -121,3 +122,23 @@ def test_invalid_node_signing_key_blocks_operation(monkeypatch, tmp_path):
     with pytest.raises(workflow.CycleError, match="signing key"):
         run(tmp_path, execute=True, acknowledge=True, private=b"invalid",
             output=tmp_path / "bad.json")
+
+
+def test_policy_is_owner_only_and_cannot_be_swapped_for_symlink(tmp_path):
+    import json
+    os.chmod(tmp_path, 0o700)
+    original = tmp_path / "policy.json"
+    original.write_text(json.dumps({
+        "version": 1,
+        "servers": {SERVER: {"interface": "awg0", "tool": "/usr/bin/awg"}},
+    }))
+    os.chmod(original, 0o600)
+    assert read_local_policy(original) == POLICY
+    os.chmod(original, 0o666)
+    with pytest.raises((workflow.CycleError, workflow.PullError)):
+        read_local_policy(original)
+    os.chmod(original, 0o600)
+    link = tmp_path / "policy-link.json"
+    link.symlink_to(original)
+    with pytest.raises((workflow.CycleError, workflow.PullError)):
+        read_local_policy(link)

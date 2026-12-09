@@ -2,11 +2,32 @@
 import argparse
 import json
 import os
+import stat
 
 from .core import AgentError, load_policy
 from .cycle import CycleError, run_once
 from .pull import PullError, _safe_file, read_pinned_controller_key
 from .receipt import read_private_key
+
+
+def read_local_policy(path):
+    """Read an owner-protected policy without following a swapped symlink."""
+    protected = _safe_file(path, private=True)
+    try:
+        fd = os.open(protected, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise CycleError("Local policy unavailable") from None
+    try:
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                or meta.st_mode & 0o077 or meta.st_size > 16384):
+            raise CycleError("Unsafe local policy file")
+        data = os.read(fd, 16385)
+    except OSError:
+        raise CycleError("Cannot securely read local policy") from None
+    finally:
+        os.close(fd)
+    return load_policy(data)
 
 
 def main():
@@ -39,9 +60,7 @@ def main():
     try:
         # The controller key and policy files must have trusted local provenance.
         pub = read_pinned_controller_key(args.controller_signing_key)
-        policy_path = _safe_file(args.policy, private=True)
-        with open(policy_path, "rb") as stream:
-            policy = load_policy(stream.read(16385))
+        policy = read_local_policy(args.policy)
         signer = read_private_key(args.node_receipt_key) if args.apply else None
         result = run_once(
             args.controller, args.server_id, args.ca_cert, args.client_cert,
