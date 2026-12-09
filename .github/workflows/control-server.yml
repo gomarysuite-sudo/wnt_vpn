@@ -8,6 +8,7 @@ on:
       - feature/admin-totp-mfa
       - feature/device-access-controls
       - feature/peer-reconciliation-intents
+      - feature/offline-signed-removal-export
       - develop
     paths:
       - 'control-server/**'
@@ -32,6 +33,8 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+        env:
+          PYTHONPATH: ../server-agent
       - run: alembic upgrade head
         env:
           WNT_DATABASE_URL: ${{ env.WNT_TEST_DATABASE_URL || 'sqlite:///./alembic-ci.sqlite' }}
@@ -64,6 +67,8 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+        env:
+          PYTHONPATH: ../server-agent
       - run: alembic upgrade head
         env:
           WNT_DATABASE_URL: ${{ env.WNT_TEST_DATABASE_URL || 'sqlite:///./alembic-ci.sqlite' }}
