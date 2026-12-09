@@ -58,3 +58,33 @@ To verify code without a VPN server, run `python3 -m pytest -q`; tests use an in
 - A successful apply means the requested public key was absent from the **running** interface when checked.
 - **Not durable across VPN service restart** if a separate persisted tunnel configuration re-adds peers. Persisted configuration reconciliation, independent verification, authenticated delivery, Control Server ACK and end-to-end revocation tests are still required.
 - The local SQLite database is not a remote acknowledgement ledger. Loss of local state or time synchronization can affect replay/expiry checks. This prototype is not a substitute for production key-management or a security audit.
+
+
+## Local restored-peer reconciliation (test stage)
+
+The agent now maintains the removal ledger in a **private regular SQLite file**
+(mode 0600) inside an **operator-owned directory without group/world access**
+(mode 0700), rejecting symlinks and unsafe file modes before attempting
+privileged operations. Older development ledgers created with broader
+permissions are intentionally rejected; an operator must review and secure
+them before they can be used again.
+
+If an independent VPN config reload/restart restores a previously removed
+peer, an operator may re-check all locally recorded signed removals:
+
+    python3 -m wnt_agent.reconcile_cli \
+      --policy /etc/wnt-agent/policy.json \
+      --state-db /var/lib/wnt-agent/state.sqlite
+
+By default this only reports counts. The optional privileged --apply
+removes any reappeared peers from the **running** VPN interface, verifies
+absence afterwards, and reports aggregate counts without printing keys.
+Entries outside the local server/interface allowlist cause complete failure,
+and the entire batch is validated before executing a privileged change.
+
+**This is NOT continuous enforcement.** A peer can reconnect between manual
+rechecks, or remain in persistent VPN configuration after reboot. Do not
+configure an unattended service or claim durable revocation without real
+VPS tests, config reconciler, startup ordering, daemon hardening and a
+securely authenticated control channel. The local ledger must remain
+trusted; loss/tampering of its contents can defeat the recheck.
