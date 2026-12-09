@@ -50,12 +50,16 @@ def _local_install_lock(active, interface):
     """Serialize THIS installer across file inode replacements.
 
     Other privileged config managers must be stopped independently.
+    Never misreport errors raised *inside* the protected install as
+    lock-acquisition failures.
     """
     folder = Path(active).parent
     lock_path = folder / ("." + interface + ".wnt-install.lock")
-    fd = None
     try:
         fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        raise PlanError("Unable to open local install lock") from None
+    try:
         meta = os.fstat(fd)
         if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
                 or meta.st_mode & 0o077 or meta.st_nlink != 1):
@@ -64,12 +68,11 @@ def _local_install_lock(active, interface):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise PlanError("Another local config installer holds the lock") from None
+        except OSError:
+            raise PlanError("Unable to acquire local install lock") from None
         yield
-    except OSError:
-        raise PlanError("Unable to lock private config directory") from None
     finally:
-        if fd is not None:
-            os.close(fd)
+        os.close(fd)
 
 
 def _fsync_directory(path):
