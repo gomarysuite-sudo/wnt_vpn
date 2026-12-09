@@ -455,3 +455,181 @@ def test_http_upload_rejects_oversized_body_and_wrong_media_type(env, live_serve
         with pytest.raises(error.HTTPError) as caught:
             opener.open(req, timeout=5)
         assert caught.value.code == code
+
+
+# Opt-in one-shot workflow exercises the complete existing localhost mTLS
+# round-trip without real WireGuard tools, a VPS, or production credentials.
+
+import subprocess
+
+from wnt_agent.core import LocalInterface
+from wnt_agent.cycle import CycleError, run_once
+from wnt_control.db import AgentReceipt
+from wnt_control.node_identity import enroll_node_identity
+
+
+class TestOnlyWG:
+    def __init__(self, peers=(), *, fail=False):
+        self.peers = set(peers)
+        self.calls = []
+        self.fail = fail
+
+    def __call__(self, command, **kwargs):
+        assert kwargs["shell"] is False
+        self.calls.append(command)
+        if self.fail:
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="SECRET")
+        if command[1] == "show":
+            assert command == ["/usr/bin/awg", "show", "awg0", "peers"]
+            return subprocess.CompletedProcess(
+                command, 0, stdout="\n".join(sorted(self.peers)))
+        assert command[1] == "set"
+        assert command[2:4] == ["awg0", "peer"]
+        assert command[-1] == "remove"
+        self.peers.discard(command[-2])
+        return subprocess.CompletedProcess(command, 0, stdout="")
+
+
+def _cycle(env, origin, runner, *, execute=False,
+           acknowledged=False, private_pem=None, output=None, policy=None):
+    if policy is None:
+        policy = {env["server_id"]: LocalInterface("awg0", "/usr/bin/awg")}
+    return run_once(
+        origin, env["server_id"], env["ca"], env["client_cert"],
+        env["client_key"], env["signer_pub"], policy,
+        env["stage"].parent / "one-shot-state.sqlite",
+        execute=execute, acknowledge_test_only=acknowledged,
+        node_private_pem=private_pem, receipt_output=output,
+        runner=runner)
+
+
+def _node_signer(env):
+    signer = Ed25519PrivateKey.generate()
+    private = private_pem(signer)
+    public = signer.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    enroll_node_identity(env["db"], env["server_id"], public)
+    return private
+
+
+def test_one_shot_complete_signed_live_removal_and_mtls_ack(env, live_server):
+    staged = stage_job(env)
+    receipt_signer = _node_signer(env)
+    origin, _ = live_server(env)
+    fake = TestOnlyWG([env["public_key"]])
+    receipt_output = env["stage"].parent / "one-shot-ack.json"
+    result = _cycle(env, origin, fake, execute=True, acknowledged=True,
+                    private_pem=receipt_signer, output=receipt_output)
+    assert result["status"] == "live_removal_observed_only"
+    assert result["controller_ack"] and result["receipt_saved"]
+    assert result["executed"] is True
+    assert receipt_output.stat().st_mode & 0o777 == 0o600
+    assert not fake.peers
+    assert [command[1] for command in fake.calls] == ["show", "set", "show"]
+    assert staged.exists()  # Dispatcher deliberately does NOT mutate staged jobs.
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is not None
+        assert session.get(PeerIntent, env["intent_id"]).desired_action == "remove"
+    assert (env["stage"].parent / "one-shot-state.sqlite").exists()
+
+
+def test_one_shot_is_dry_run_by_default_and_never_uses_wg(env, live_server):
+    stage_job(env)
+    origin, _ = live_server(env)
+    fake = TestOnlyWG([env["public_key"]])
+    result = _cycle(env, origin, fake)
+    assert result["status"] == "validated_only"
+    assert result["executed"] is False
+    assert not fake.calls
+    assert env["public_key"] in fake.peers
+    assert not (env["stage"].parent / "one-shot-state.sqlite").exists()
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is None
+
+
+def test_one_shot_no_job_does_not_execute(env, live_server):
+    origin, _ = live_server(env)
+    fake = TestOnlyWG([env["public_key"]])
+    assert _cycle(env, origin, fake)["status"] == "no_signed_removal"
+    assert not fake.calls
+
+
+def test_one_shot_requires_explicit_test_execute_opt_in(env, live_server):
+    stage_job(env)
+    origin, _ = live_server(env)
+    fake = TestOnlyWG([env["public_key"]])
+    signer = _node_signer(env)
+    outfile = env["stage"].parent / "will-not-exist.json"
+    with pytest.raises(CycleError, match="approval"):
+        _cycle(env, origin, fake, execute=True, private_pem=signer, output=outfile)
+    assert not outfile.exists()
+    assert not fake.calls
+
+
+def test_one_shot_rejects_nonlocal_controller_even_with_execute_permission(env):
+    fake = TestOnlyWG([env["public_key"]])
+    with pytest.raises(CycleError, match="localhost"):
+        _cycle(env, "https://vpn.example.com", fake)
+    assert not fake.calls
+
+
+def test_one_shot_refuses_unallowlisted_vps_before_wg(env, live_server):
+    stage_job(env)
+    origin, _ = live_server(env)
+    fake = TestOnlyWG([env["public_key"]])
+    signer = _node_signer(env)
+    outfile = env["stage"].parent / "unallowlisted.json"
+    with pytest.raises(CycleError, match="removal refused"):
+        _cycle(env, origin, fake, execute=True, acknowledged=True,
+               private_pem=signer, output=outfile, policy={})
+    assert not outfile.exists()
+    assert not fake.calls
+
+
+def test_one_shot_failing_wg_never_signs_receipt(env, live_server):
+    stage_job(env)
+    origin, _ = live_server(env)
+    fake = TestOnlyWG([env["public_key"]], fail=True)
+    signer = _node_signer(env)
+    outfile = env["stage"].parent / "failure.json"
+    with pytest.raises(CycleError, match="removal refused"):
+        _cycle(env, origin, fake, execute=True, acknowledged=True,
+               private_pem=signer, output=outfile)
+    assert not outfile.exists()
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is None
+
+
+def test_one_shot_untrusted_receipt_key_preserves_outbox_for_manual_retry(env, live_server):
+    stage_job(env)
+    node_signer = Ed25519PrivateKey.generate()
+    wrong_trust = Ed25519PrivateKey.generate()
+    trust_pem = wrong_trust.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    enroll_node_identity(env["db"], env["server_id"], trust_pem)
+    origin, _ = live_server(env)
+    fake = TestOnlyWG([env["public_key"]])
+    outbox = env["stage"].parent / "retry-signed.json"
+    with pytest.raises(CycleError, match="saved but not acknowledged"):
+        _cycle(env, origin, fake, execute=True, acknowledged=True,
+               private_pem=private_pem(node_signer), output=outbox)
+    assert outbox.exists()
+    assert outbox.stat().st_mode & 0o777 == 0o600
+    assert not fake.peers
+    with env["db"].session() as session:
+        assert session.get(AgentReceipt, (env["intent_id"], 2)) is None
+
+
+def test_one_shot_output_collision_blocks_wg_before_removal(env, live_server):
+    stage_job(env)
+    origin, _ = live_server(env)
+    signer = _node_signer(env)
+    existing = env["stage"].parent / "do-not-overwrite.json"
+    existing.write_text("original")
+    os.chmod(existing, 0o600)
+    fake = TestOnlyWG([env["public_key"]])
+    with pytest.raises(CycleError, match="overwrite"):
+        _cycle(env, origin, fake, execute=True, acknowledged=True,
+               private_pem=signer, output=existing)
+    assert existing.read_text() == "original"
+    assert not fake.calls

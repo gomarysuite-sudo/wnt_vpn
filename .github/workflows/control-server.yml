@@ -13,6 +13,7 @@ on:
       - feature/pinned-node-identities
       - feature/mtls-staged-job-dispatcher
       - feature/mtls-receipt-upload
+      - feature/agent-one-shot-reconciliation
       - develop
     paths:
       - 'control-server/**'
