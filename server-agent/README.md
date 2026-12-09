@@ -354,3 +354,28 @@ assessment. The tool never restores the old config, modifies VPN config
 files, re-adds revoked peers, or starts/reloads a service. Automatic rollback
 would risk reinstating revoked credentials and is deliberately excluded.
 This is a local lab diagnostic, not a production recovery procedure.
+
+
+## WireGuard kernel recreation lab
+
+A separate GitHub-hosted CI job exercises real Linux WireGuard peer state
+in a new, empty network namespace. The normal unprivileged unit test suite
+skips this opt-in test. On a disposable Linux host with Python dependencies,
+WireGuard kernel support, wireguard-tools and iproute2 installed:
+
+    python_bin="$(command -v python)"
+    sudo -n unshare --net -- env WNT_KERNEL_LAB=1 "$python_bin" -m pytest -q -p no:cacheprovider tests/test_wireguard_kernel_lab.py
+
+Run from server-agent. The test refuses to run as non-root, in PID 1's
+network namespace, or in a namespace containing any interface except lo.
+It creates a down, unaddressed interface with ephemeral keys and no endpoints.
+It verifies signed removal, deliberately recreates the old peer set from
+the stale test file, checks dry-run and applied reconciliation, installs a
+reviewed candidate into the private temporary directory and recreates the
+interface twice from that candidate. An unrelated peer must remain present.
+
+A successful run proves only this WireGuard kernel recreation scenario using
+wg setconf. It does NOT prove wg-quick/awg-quick or systemd restart ordering,
+AmneziaWG compatibility, live traffic behavior, crash durability, or safe
+deployment to real VPS nodes. No production config or service is touched.
+Missing kernel capability must fail the dedicated job, not silently pass.
