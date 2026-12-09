@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .limits import BodyLimitMiddleware, RateLimiter, RateRule, source_identity
 from .mfa import Mfa
-from .db import AgentReceipt, Audit, AuthSession, Database, Device, Grant, PeerIntent, Report, Server, User, hasher, now
+from .db import AgentReceipt, Audit, AuthSession, Database, Device, Grant, NodeIdentity, PeerIntent, Report, Server, User, hasher, now
 from .schemas import CreateUser, DeviceInput, Login, PeerRegistration, ReportInput, ReportStatus, ServerInput, SetEnabled, StatusInput
 
 TOKEN_TTL = 3600
@@ -348,6 +348,17 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
     ):
         intents = s.scalars(select(PeerIntent).order_by(PeerIntent.id).offset(offset).limit(limit))
         return [public_peer_intent(intent) for intent in intents]
+
+    @app.get("/v1/admin/node-identities")
+    def admin_node_identities(
+        limit: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+        actor: User = Depends(admin),
+        s: Session = Depends(session),
+    ):
+        q = select(NodeIdentity).order_by(NodeIdentity.server_id).offset(offset).limit(limit)
+        return [{"server_id": x.server_id, "fingerprint": x.fingerprint,
+                 "enabled": x.enabled, "registered_at": x.registered_at} for x in s.scalars(q)]
 
     @app.get("/v1/admin/peer-receipts")
     def admin_peer_receipts(

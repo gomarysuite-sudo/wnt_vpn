@@ -10,6 +10,7 @@ on:
       - feature/peer-reconciliation-intents
       - feature/offline-signed-removal-export
       - feature/signed-removal-receipts
+      - feature/pinned-node-identities
       - develop
     paths:
       - 'control-server/**'

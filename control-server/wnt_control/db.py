@@ -78,6 +78,15 @@ class AgentReceipt(Base):
     observed_at: Mapped[int] = mapped_column(BigInteger)
     imported_at: Mapped[int] = mapped_column(BigInteger)
 
+class NodeIdentity(Base):
+    """Manually pinned Ed25519 public key for verifying one VPS's receipts."""
+    __tablename__ = "node_identities"
+    server_id: Mapped[str] = mapped_column(ForeignKey("servers.id", ondelete="CASCADE"), primary_key=True)
+    public_key_pem: Mapped[str] = mapped_column(String(512))
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    registered_at: Mapped[int] = mapped_column(BigInteger, default=now)
+
 class Report(Base):
     __tablename__ = "diagnostic_reports"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
