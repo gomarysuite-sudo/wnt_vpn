@@ -234,3 +234,158 @@ def test_do_not_rewrite_unrelated_peer_or_interface():
             in candidate)
     assert OTHER.encode() in candidate
     assert b"AllowedIPs = 10.77.0.3/32" in candidate
+
+
+# Guarded disk installation has independent SHA256 preconditions, a private
+# backup and no running-tunnel changes. All tests mutate disposable copies.
+import hashlib
+
+from wnt_agent.persistent_install import guarded_install_candidate
+from wnt_agent.persistent_install_cli import _lab_scope
+
+
+def _stage(env):
+    ledger, active, output, runner = env
+    report = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    return report, active, output, output.parent / "backup-before-install.conf", runner
+
+
+def _guarded(env, *, execute=False, backup=None, candidate=None,
+             original_hash=None, candidate_hash=None):
+    ledger, active, output, _ = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    return guarded_install_candidate(
+        ledger, POLICY, SERVER, active,
+        candidate if candidate is not None else output,
+        backup if backup is not None else output.parent / "backup.conf",
+        original_hash if original_hash is not None else staged["original_sha256"],
+        candidate_hash if candidate_hash is not None else staged["candidate_sha256"],
+        execute=execute,
+    )
+
+
+def test_reviewed_install_dry_run_never_changes_config_or_creates_backup(env):
+    ledger, active, output, runner = env
+    original = active.read_bytes()
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    backup = output.parent / "dry-run-backup.conf"
+    result = guarded_install_candidate(
+        ledger, POLICY, SERVER, active, output, backup,
+        staged["original_sha256"], staged["candidate_sha256"])
+    assert result["status"] == "validated_only_config_unchanged"
+    assert result["backup_created"] is False
+    assert active.read_bytes() == original
+    assert not backup.exists()
+    assert len(runner.calls) == 3
+
+
+def test_reviewed_install_stages_exclusive_backup_and_swaps_local_copy(env):
+    ledger, active, output, runner = env
+    original = active.read_bytes()
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    backup = output.parent / "original-private-backup.conf"
+    result = guarded_install_candidate(
+        ledger, POLICY, SERVER, active, output, backup,
+        staged["original_sha256"], staged["candidate_sha256"], execute=True)
+    assert result["status"] == "disk_config_updated_service_not_restarted"
+    assert result["backup_created"] is True
+    assert backup.read_bytes() == original
+    assert backup.stat().st_mode & 0o777 == 0o600
+    assert active.stat().st_mode & 0o777 == 0o600
+    assert active.read_bytes() == output.read_bytes()
+    assert PEER.encode() not in active.read_bytes()
+    assert OTHER.encode() in active.read_bytes()
+    assert hashlib.sha256(active.read_bytes()).hexdigest() == staged["candidate_sha256"]
+    assert len(runner.calls) == 3  # Installer never starts/reloads wg/awg.
+    lock = active.parent / ".awg0.wnt-install.lock"
+    assert lock.exists() and lock.stat().st_mode & 0o777 == 0o600
+
+
+def test_modified_original_fails_sha256_guard_before_backup(env):
+    ledger, active, output, _ = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    active.write_bytes(active.read_bytes() + b"# external operator edit\n")
+    backup = output.parent / "would-not-create.conf"
+    with pytest.raises(PlanError, match="checksums"):
+        guarded_install_candidate(
+            ledger, POLICY, SERVER, active, output, backup,
+            staged["original_sha256"], staged["candidate_sha256"], execute=True)
+    assert not backup.exists()
+
+
+def test_modified_candidate_cannot_be_authorized_by_new_hash(env):
+    ledger, active, output, _ = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    original = active.read_bytes()
+    output.write_bytes(output.read_bytes() + b"PostUp = arbitrary command\n")
+    malicious_hash = hashlib.sha256(output.read_bytes()).hexdigest()
+    backup = output.parent / "no-malicious-backup.conf"
+    with pytest.raises(PlanError, match="signed-removal-only"):
+        guarded_install_candidate(
+            ledger, POLICY, SERVER, active, output, backup,
+            staged["original_sha256"], malicious_hash, execute=True)
+    assert active.read_bytes() == original
+    assert not backup.exists()
+
+
+def test_backup_collision_refused_without_touching_source(env):
+    ledger, active, output, _ = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    before = active.read_bytes()
+    backup = output.parent / "protected-existing.conf"
+    backup.write_bytes(b"KEEP")
+    os.chmod(backup, 0o600)
+    with pytest.raises(PlanError, match="Backup already exists"):
+        guarded_install_candidate(
+            ledger, POLICY, SERVER, active, output, backup,
+            staged["original_sha256"], staged["candidate_sha256"], execute=True)
+    assert backup.read_bytes() == b"KEEP"
+    assert active.read_bytes() == before
+
+
+def test_replace_failure_preserves_active_file_and_private_backup(monkeypatch, env):
+    import wnt_agent.persistent_install as module
+
+    ledger, active, output, _ = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    original = active.read_bytes()
+    backup = output.parent / "recoverable-backup.conf"
+    def fail_replace(_src, _dst):
+        raise OSError("test injected file system failure")
+    monkeypatch.setattr(module.os, "replace", fail_replace)
+    with pytest.raises(PlanError, match="installation failed"):
+        guarded_install_candidate(
+            ledger, POLICY, SERVER, active, output, backup,
+            staged["original_sha256"], staged["candidate_sha256"], execute=True)
+    assert active.read_bytes() == original
+    assert backup.read_bytes() == original
+    assert not list(active.parent.glob(".wnt-*.conf.tmp"))
+
+
+def test_reviewed_checksum_fields_must_be_exact_hex(env):
+    ledger, active, output, _ = env
+    staged = stage_persistent_candidate(ledger, POLICY, SERVER, active, output)
+    backup = output.parent / "bad-hash-backup.conf"
+    for bad in ("ABC", staged["original_sha256"].upper(), True, None):
+        with pytest.raises(PlanError, match="SHA256"):
+            guarded_install_candidate(
+                ledger, POLICY, SERVER, active, output, backup,
+                bad, staged["candidate_sha256"], execute=True)
+    assert not backup.exists()
+
+
+def test_lab_only_cli_scope_rejects_nonlab_path_and_symlink_escape(tmp_path):
+    os.chmod(tmp_path, 0o700)
+    original = tmp_path / "source.conf"
+    original.write_bytes(config())
+    os.chmod(original, 0o600)
+    _lab_scope(tmp_path, original, tmp_path / "not-yet-created.conf")
+    with pytest.raises(PlanError, match="sandbox"):
+        _lab_scope("/etc", "/etc/wireguard/wg0.conf")
+    outside = tmp_path.parent / "outside.conf"
+    with pytest.raises(PlanError, match="lab paths"):
+        _lab_scope(tmp_path, outside)
+    symlink = tmp_path / "escaped.conf"
+    symlink.symlink_to(outside)
+    with pytest.raises(PlanError, match="lab paths"):
+        _lab_scope(tmp_path, symlink)
