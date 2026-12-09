@@ -217,10 +217,8 @@ def apply_removal(job, local_policy, state_db, *, execute=False,
                 raise AgentError("Conflicting signed identity for intent")
             if row and row[2] > job.revision:
                 raise AgentError("Stale revision")
-            if row and row[2] == job.revision:
-                return {"intent_id": job.intent_id, "revision": job.revision,
-                        "status": "already_applied_locally"}
-
+            # Even an already-applied revision must re-check the live interface:
+            # independent config reloads can restore a removed peer.
             timestamp = int(time.time()) if now is None else int(now)
             if job.expires_at < timestamp:
                 raise AgentError("Command expired")
