@@ -1,4 +1,4 @@
-"""Opt-in real Linux WireGuard test; never run against an existing interface."""
+"""Opt-in real Linux WG/AWG tests; never run against an existing interface."""
 import base64
 import json
 import os
@@ -16,11 +16,6 @@ from wnt_agent.persistent_plan import stage_persistent_candidate
 from wnt_agent.reconcile import reconcile_local_removals
 
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("WNT_KERNEL_LAB") != "1",
-    reason="requires explicitly isolated Linux kernel lab",
-)
-WG = "/usr/bin/wg"
 IP = "/usr/sbin/ip"
 IFACE = "wntlab0"
 
@@ -46,15 +41,29 @@ def require_isolated_namespace():
         pytest.fail("Refusing kernel lab in a nonempty network namespace")
 
 
-def test_revoked_peer_stays_absent_after_interface_recreation(tmp_path):
+@pytest.mark.parametrize("tool,kind,config_extra", [
+    pytest.param(
+        "/usr/bin/wg", "wireguard", "",
+        marks=pytest.mark.skipif(os.environ.get("WNT_KERNEL_LAB") != "1",
+                                 reason="requires explicitly isolated WG kernel lab"),
+        id="wireguard",
+    ),
+    pytest.param(
+        "/usr/bin/awg", "amneziawg", "\nJc = 4\nJmin = 40\nJmax = 70",
+        marks=pytest.mark.skipif(os.environ.get("WNT_AWG_KERNEL_LAB") != "1",
+                                 reason="requires explicitly isolated AWG kernel lab"),
+        id="amneziawg",
+    ),
+])
+def test_revoked_peer_stays_absent_after_interface_recreation(tmp_path, tool, kind, config_extra):
     require_isolated_namespace()
     os.chmod(tmp_path, 0o700)
-    private = command(WG, "genkey")
-    revoked = command(WG, "pubkey", input_text=command(WG, "genkey") + "\n")
-    retained = command(WG, "pubkey", input_text=command(WG, "genkey") + "\n")
+    private = command(tool, "genkey")
+    revoked = command(tool, "pubkey", input_text=command(tool, "genkey") + "\n")
+    retained = command(tool, "pubkey", input_text=command(tool, "genkey") + "\n")
     active = tmp_path / (IFACE + ".conf")
     active.write_text(
-        "[Interface]\nPrivateKey = " + private +
+        "[Interface]\nPrivateKey = " + private + config_extra +
         "\n[Peer]\nPublicKey = " + revoked + "\nAllowedIPs = 10.77.0.2/32" +
         "\n[Peer]\nPublicKey = " + retained + "\nAllowedIPs = 10.77.0.3/32\n",
         encoding="ascii",
@@ -64,7 +73,7 @@ def test_revoked_peer_stays_absent_after_interface_recreation(tmp_path):
     backup = tmp_path / "original.conf"
     ledger = tmp_path / "removals.sqlite"
     server = str(uuid4())
-    policy = {server: LocalInterface(IFACE, WG)}
+    policy = {server: LocalInterface(IFACE, tool)}
     signer = Ed25519PrivateKey.generate()
     now = int(time.time())
     payload = {
@@ -81,20 +90,20 @@ def test_revoked_peer_stays_absent_after_interface_recreation(tmp_path):
     job = verify_job(json.dumps(envelope).encode(), public, now=now)
 
     def peers():
-        return set(command(WG, "show", IFACE, "peers").split())
+        return set(command(tool, "show", IFACE, "peers").split())
 
     def load_config(path):
-        # Feed the exact persisted bytes via standard input. The wg executable
+        # Feed the exact persisted bytes via standard input. The VPN executable
         # does not need access to the private pytest temporary directory.
-        command(WG, "setconf", IFACE, "/dev/stdin",
+        command(tool, "setconf", IFACE, "/dev/stdin",
                 input_text=path.read_bytes().decode("ascii"))
 
     def recreate(path):
         command(IP, "link", "delete", "dev", IFACE)
-        command(IP, "link", "add", "dev", IFACE, "type", "wireguard")
+        command(IP, "link", "add", "dev", IFACE, "type", kind)
         load_config(path)
 
-    command(IP, "link", "add", "dev", IFACE, "type", "wireguard")
+    command(IP, "link", "add", "dev", IFACE, "type", kind)
     try:
         # Keep interface down: no addressing, routing, endpoints or traffic.
         load_config(active)
@@ -115,6 +124,8 @@ def test_revoked_peer_stays_absent_after_interface_recreation(tmp_path):
         guarded_install_candidate(
             ledger, policy, server, active, candidate, backup,
             report["original_sha256"], report["candidate_sha256"], execute=True)
+        if config_extra:
+            assert config_extra.encode("ascii") in active.read_bytes()
         # Recreate twice from the installed disk config, not the live state.
         for _ in range(2):
             recreate(active)
