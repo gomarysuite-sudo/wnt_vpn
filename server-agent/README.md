@@ -379,3 +379,29 @@ wg setconf. It does NOT prove wg-quick/awg-quick or systemd restart ordering,
 AmneziaWG compatibility, live traffic behavior, crash durability, or safe
 deployment to real VPS nodes. No production config or service is touched.
 Missing kernel capability must fail the dedicated job, not silently pass.
+
+
+### Optional AmneziaWG kernel lab
+
+The same test now has an independent AmneziaWG parameter set using
+`/usr/bin/awg`, link kind `amneziawg` and fixed integer Jc/Jmin/Jmax
+parameters. It checks that these interface settings remain byte-identical
+in the installed candidate, in addition to the signed-removal and
+interface recreation assertions. Run only on a disposable Linux host
+with a locally installed, reviewed, mutually compatible AmneziaWG kernel
+module and userspace tools:
+
+    python_bin="$(command -v python)"
+    sudo -n unshare --net -- env WNT_AWG_KERNEL_LAB=1 "$python_bin" -m pytest -q -p no:cacheprovider tests/test_wireguard_kernel_lab.py -k amneziawg
+
+The namespace isolation checks and private temporary-file permissions
+are unchanged. The ordinary CI job does not install third-party kernel
+modules and does not enable this case. An explicitly enabled AWG test
+must fail if its tool or kernel support is unavailable; a skipped AWG
+case is not evidence of compatibility. This covers a narrow kernel
+configuration, not userspace amneziawg-go, newer protocol parameter
+sets, real packet traffic, awg-quick or production restart orchestration.
+
+Upstream references:
+- https://github.com/amnezia-vpn/amneziawg-linux-kernel-module
+- https://github.com/amnezia-vpn/amneziawg-tools
