@@ -9,6 +9,7 @@ on:
       - feature/mtls-receipt-upload
       - feature/agent-one-shot-reconciliation
       - feature/persistent-peer-config-plan
+      - feature/guarded-persistent-config-install
       - develop
     paths:
       - 'server-agent/**'
