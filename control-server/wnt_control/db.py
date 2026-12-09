@@ -67,6 +67,17 @@ class PeerIntent(Base):
     desired_action: Mapped[str] = mapped_column(String(16), nullable=False, default="add")
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
+class AgentReceipt(Base):
+    """Signed observation that a live peer was absent. Not proof of durable revocation."""
+    __tablename__ = "agent_receipts"
+    intent_id: Mapped[str] = mapped_column(ForeignKey("peer_intents.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    server_id: Mapped[str] = mapped_column(ForeignKey("servers.id", ondelete="CASCADE"), index=True)
+    receipt_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    result_status: Mapped[str] = mapped_column(String(48))
+    observed_at: Mapped[int] = mapped_column(BigInteger)
+    imported_at: Mapped[int] = mapped_column(BigInteger)
+
 class Report(Base):
     __tablename__ = "diagnostic_reports"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
