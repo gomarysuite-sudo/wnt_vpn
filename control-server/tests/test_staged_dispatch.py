@@ -1,0 +1,294 @@
+"""Disposable localhost mTLS tests for staged removal dispatch. No real VPS."""
+import datetime
+import hashlib
+import json
+import os
+import threading
+import time
+from uuid import uuid4
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from wnt_agent.pull import PullError, fetch_verified_job
+from wnt_control.agent_export import sign_pending_removal
+from wnt_control.db import Base, Database, Device, PeerIntent, Server, User
+from wnt_control.staged_dispatch import (
+    DispatchError, ForbiddenNode, LoopbackMTLSDispatcher, StagedJobDispatcher,
+    load_node_fingerprints,
+)
+
+
+def name(value):
+    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, value)])
+
+
+def write_private(folder, filename, data):
+    dest = folder / filename
+    dest.write_bytes(data)
+    os.chmod(dest, 0o600)
+    return str(dest)
+
+
+def private_pem(key):
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption())
+
+
+def issue(ca_key, ca, key, common_name, eku, *, san=None):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name(common_name)).issuer_name(ca.subject)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([eku]), critical=False))
+    if san:
+        cert = cert.add_extension(x509.SubjectAlternativeName([x509.DNSName(san)]), critical=False)
+    return cert.sign(ca_key, hashes.SHA256())
+
+
+@pytest.fixture
+def env(tmp_path):
+    os.chmod(tmp_path, 0o700)
+    db = Database("sqlite:///" + str(tmp_path / "dispatcher-test.db"))
+    db.initialize()
+    user_id, device_id, server_id, intent_id = (str(uuid4()) for _ in range(4))
+    import base64
+    key = base64.b64encode(b"\x33" * 32).decode()
+    with db.session.begin() as s:
+        s.add(User(id=user_id, username="dispatch-owner", password_hash="dummy", role="user"))
+        s.flush()
+        s.add(Server(id=server_id, name="Test VPS", region="DE", endpoint="192.0.2.10",
+                     port=51820, protocol="amneziawg"))
+        s.add(Device(id=device_id, user_id=user_id, platform="android"))
+        s.flush()
+        s.add(PeerIntent(id=intent_id, server_id=server_id, device_id=device_id,
+                         public_key=key, revision=2, desired_action="remove"))
+    signing = Ed25519PrivateKey.generate()
+    signing_key = private_pem(signing)
+    signing_pub = signing.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    utc = datetime.datetime.now(datetime.timezone.utc)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca = (x509.CertificateBuilder().subject_name(name("WNT test private CA"))
+        .issuer_name(name("WNT test private CA")).public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(utc - datetime.timedelta(days=1))
+        .not_valid_after(utc + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=1), critical=True)
+        .sign(ca_key, hashes.SHA256()))
+    server_key = ec.generate_private_key(ec.SECP256R1())
+    client_key = ec.generate_private_key(ec.SECP256R1())
+    other_client_key = ec.generate_private_key(ec.SECP256R1())
+    server_cert = issue(ca_key, ca, server_key, "localhost", ExtendedKeyUsageOID.SERVER_AUTH,
+                        san="localhost")
+    client_cert = issue(ca_key, ca, client_key, "VPS A", ExtendedKeyUsageOID.CLIENT_AUTH)
+    other_cert = issue(ca_key, ca, other_client_key, "VPS B", ExtendedKeyUsageOID.CLIENT_AUTH)
+    ca_path = write_private(tmp_path, "ca.pem", ca.public_bytes(serialization.Encoding.PEM))
+    server_path = write_private(tmp_path, "server.pem", server_cert.public_bytes(serialization.Encoding.PEM))
+    server_key_path = write_private(tmp_path, "server-key.pem", private_pem(server_key))
+    client_path = write_private(tmp_path, "client.pem", client_cert.public_bytes(serialization.Encoding.PEM))
+    client_key_path = write_private(tmp_path, "client-key.pem", private_pem(client_key))
+    other_path = write_private(tmp_path, "other-client.pem", other_cert.public_bytes(serialization.Encoding.PEM))
+    other_key_path = write_private(tmp_path, "other-client-key.pem", private_pem(other_client_key))
+
+    root = tmp_path / "staged"
+    root.mkdir(mode=0o700)
+    client_fingerprint = hashlib.sha256(client_cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+    details = {
+        "db": db, "server_id": server_id, "intent_id": intent_id,
+        "public_key": key, "signer_pem": signing_key, "signer_pub": signing_pub,
+        "client_der": client_cert.public_bytes(serialization.Encoding.DER),
+        "other_der": other_cert.public_bytes(serialization.Encoding.DER),
+        "fingerprint": client_fingerprint, "stage": root, "ca": ca_path,
+        "server_cert": server_path, "server_key": server_key_path,
+        "client_cert": client_path, "client_key": client_key_path,
+        "other_cert": other_path, "other_key": other_key_path,
+    }
+    yield details
+    Base.metadata.drop_all(db.engine)
+    db.engine.dispose()
+
+
+def stage_job(env, *, timestamp=None, server_id=None):
+    now = int(time.time()) if timestamp is None else timestamp
+    signed = sign_pending_removal(env["db"], env["intent_id"], env["signer_pem"],
+                                  timestamp=now, ttl=120)
+    target = env["stage"] / (env["server_id"] + ".json")
+    target.write_bytes(signed)
+    os.chmod(target, 0o600)
+    return target
+
+
+@pytest.fixture
+def live_server():
+    running = []
+
+    def start(env, *, fingerprints=None):
+        config = {env["server_id"]: env["fingerprint"]} if fingerprints is None else fingerprints
+        dispatcher = StagedJobDispatcher(
+            env["db"], env["stage"], config, env["signer_pub"])
+        listener = LoopbackMTLSDispatcher(
+            dispatcher, env["ca"], env["server_cert"], env["server_key"], port=0)
+        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread.start()
+        running.append((listener, thread))
+        return f"https://localhost:{listener.server_port}", listener
+
+    try:
+        yield start
+    finally:
+        for listener, thread in running:
+            listener.shutdown()
+            thread.join(timeout=3)
+            listener.server_close()
+
+
+def pull(env, origin, *, node_id=None, other_cert=False):
+    return fetch_verified_job(
+        origin, env["server_id"] if node_id is None else node_id,
+        env["ca"],
+        env["other_cert"] if other_cert else env["client_cert"],
+        env["other_key"] if other_cert else env["client_key"],
+        env["signer_pub"],
+    )
+
+
+def test_staged_signed_remove_delivered_only_to_authorized_node(env, live_server):
+    raw_path = stage_job(env)
+    origin, _ = live_server(env)
+    fetched = pull(env, origin)
+    assert fetched is not None
+    assert fetched[0] == raw_path.read_bytes()
+    assert fetched[1].intent_id == env["intent_id"]
+    assert fetched[1].server_id == env["server_id"]
+    assert fetched[1].revision == 2
+    # Dispatch never executes a peer operation or deletes the queued command.
+    assert raw_path.exists()
+    with env["db"].session() as s:
+        assert s.get(PeerIntent, env["intent_id"]).desired_action == "remove"
+
+
+def test_empty_staging_returns_no_job(env, live_server):
+    origin, _ = live_server(env)
+    assert pull(env, origin) is None
+
+
+def test_same_ca_but_wrong_client_cert_forbidden(env, live_server):
+    stage_job(env)
+    origin, _ = live_server(env)
+    # TLS handshake succeeds because both certificates use the same test CA.
+    # Authorization still fails because the exact DER fingerprint differs.
+    with pytest.raises(PullError, match="unavailable"):
+        pull(env, origin, other_cert=True)
+
+
+def test_wrong_node_id_for_same_client_cert_is_forbidden(env, live_server):
+    stage_job(env)
+    origin, _ = live_server(env)
+    with pytest.raises(PullError, match="unavailable"):
+        pull(env, origin, node_id=str(uuid4()))
+
+
+def test_stale_intent_is_not_delivered(env, live_server):
+    stage_job(env)
+    origin, _ = live_server(env)
+    with env["db"].session.begin() as s:
+        s.get(PeerIntent, env["intent_id"]).revision += 1
+    with pytest.raises(PullError, match="unavailable"):
+        pull(env, origin)
+
+
+def test_reenabled_intent_is_not_delivered(env, live_server):
+    stage_job(env)
+    origin, _ = live_server(env)
+    with env["db"].session.begin() as s:
+        s.get(PeerIntent, env["intent_id"]).desired_action = "add"
+    with pytest.raises(PullError, match="unavailable"):
+        pull(env, origin)
+
+
+def test_expired_signed_job_not_delivered(env, live_server):
+    stage_job(env, timestamp=int(time.time()) - 400)
+    origin, _ = live_server(env)
+    with pytest.raises(PullError, match="unavailable"):
+        pull(env, origin)
+
+
+def test_staged_job_tamper_is_not_delivered(env, live_server):
+    path = stage_job(env)
+    changed = json.loads(path.read_bytes())
+    changed["payload"]["revision"] = 3
+    path.write_text(json.dumps(changed))
+    os.chmod(path, 0o600)
+    origin, _ = live_server(env)
+    with pytest.raises(PullError, match="unavailable"):
+        pull(env, origin)
+
+
+def test_local_staging_symlink_rejected(env):
+    path = stage_job(env)
+    real = env["stage"] / "real-job.json"
+    real.write_bytes(path.read_bytes())
+    os.chmod(real, 0o600)
+    path.unlink()
+    path.symlink_to(real)
+    dispatcher = StagedJobDispatcher(env["db"], env["stage"],
+                                    {env["server_id"]: env["fingerprint"]},
+                                    env["signer_pub"])
+    with pytest.raises(DispatchError):
+        dispatcher.get_for_node(env["server_id"], env["client_der"])
+
+
+def test_reject_unsafe_staging_directory_and_files(env):
+    path = stage_job(env)
+    dispatcher = StagedJobDispatcher(env["db"], env["stage"],
+                                    {env["server_id"]: env["fingerprint"]},
+                                    env["signer_pub"])
+    os.chmod(path, 0o644)
+    with pytest.raises(DispatchError):
+        dispatcher.get_for_node(env["server_id"], env["client_der"])
+    os.chmod(path, 0o600)
+    os.chmod(env["stage"], 0o755)
+    try:
+        with pytest.raises(DispatchError):
+            StagedJobDispatcher(env["db"], env["stage"],
+                                {env["server_id"]: env["fingerprint"]},
+                                env["signer_pub"])
+    finally:
+        os.chmod(env["stage"], 0o700)
+
+
+def test_certificate_fingerprint_allowlist_is_strict(env):
+    id2 = str(uuid4())
+    with pytest.raises(DispatchError, match="multiple VPS"):
+        load_node_fingerprints(json.dumps({"version": 1, "nodes": {
+            env["server_id"]: env["fingerprint"],
+            id2: env["fingerprint"],
+        }}).encode())
+    with pytest.raises(DispatchError, match="fingerprint"):
+        load_node_fingerprints(json.dumps({"version": 1, "nodes": {
+            env["server_id"]: "not-a-fingerprint",
+        }}).encode())
+    dispatcher = StagedJobDispatcher(env["db"], env["stage"],
+                                    {env["server_id"]: env["fingerprint"]},
+                                    env["signer_pub"])
+    with pytest.raises(ForbiddenNode):
+        dispatcher.get_for_node(id2, env["client_der"])
+    with pytest.raises(ForbiddenNode):
+        dispatcher.get_for_node(env["server_id"], env["other_der"])
+
+
+def test_cannot_bind_test_dispatch_to_public_network(env):
+    dispatcher = StagedJobDispatcher(env["db"], env["stage"],
+                                    {env["server_id"]: env["fingerprint"]},
+                                    env["signer_pub"])
+    with pytest.raises(DispatchError, match="loopback"):
+        LoopbackMTLSDispatcher(dispatcher, env["ca"], env["server_cert"],
+                               env["server_key"], bind_host="0.0.0.0")
