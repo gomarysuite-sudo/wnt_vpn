@@ -4,6 +4,7 @@ on:
     branches:
       - feature/server-agent-signed-removal
       - feature/signed-removal-receipts
+      - feature/local-peer-reconcile
       - develop
     paths:
       - 'server-agent/**'
