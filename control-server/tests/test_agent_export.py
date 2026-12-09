@@ -24,9 +24,11 @@ def env(tmp_path):
     public_key = base64.b64encode(b"\x33" * 32).decode()
     with db.session.begin() as s:
         s.add(User(id=user_id, username="peer-owner", password_hash="dummy", role="user"))
+        s.flush()
         s.add(Server(id=server_id, name="Test", region="DE", endpoint="192.0.2.1",
                      port=51820, protocol="amneziawg"))
         s.add(Device(id=device_id, user_id=user_id, platform="linux"))
+        s.flush()
         s.add(PeerIntent(id=intent_id, device_id=device_id, server_id=server_id,
                          public_key=public_key, desired_action="remove", revision=2))
     yield db, intent_id, server_id, public_key, tmp_path
