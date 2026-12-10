@@ -9,7 +9,7 @@ from wnt_master.api import ApiError
 from wnt_master.gui import MasterWindow
 
 
-USER, DEVICE = str(uuid4()), str(uuid4())
+USER, DEVICE, SERVER = str(uuid4()), str(uuid4()), str(uuid4())
 
 
 class FakeApi:
@@ -18,6 +18,7 @@ class FakeApi:
         self.logouts = 0
         self.fail_logout = False
         self.calls = []
+        self.catalog = []
 
     def login(self, username, password, code):
         self.calls.append(("login", username))
@@ -37,6 +38,22 @@ class FakeApi:
             raise ApiError("Wrong target")
         self.enabled = False
         return {"vpn_revocation": "pending_agent"}
+
+    def servers(self, offset):
+        return [dict(row) for row in self.catalog], False
+
+    def create_server(self, *, confirmed=False, **fields):
+        if not confirmed:
+            raise ApiError("Confirmation required")
+        row = {**fields, "id": SERVER, "enabled": True}
+        self.catalog.append(row)
+        return dict(row)
+
+    def set_server_enabled(self, server_id, enabled, *, confirmed=False):
+        if server_id != SERVER or not confirmed:
+            raise ApiError("Invalid change")
+        self.catalog[0]["enabled"] = enabled
+        return dict(self.catalog[0])
 
     def logout(self):
         self.logouts += 1
@@ -94,6 +111,29 @@ class GuiTests(unittest.TestCase):
         self.window.logout()
         self.wait(lambda: not self.window.authenticated and not self.window.busy)
         self.assertEqual(self.api.logouts, 1)
+
+    def test_server_catalog_navigation_and_mutation(self):
+        self.sign_in()
+        self.window.show_servers()
+        self.wait(lambda: self.window.view == "servers" and not self.window.busy)
+        for entry, value in zip(self.window.server_entries,
+                                ("Lab", "EU", "vpn.example.org", "51820")):
+            entry.insert(0, value)
+        self.window.register_server()
+        self.wait(lambda: SERVER in self.window.server_rows and not self.window.busy)
+        self.window.server_tree.selection_set(SERVER)
+        self.window.toggle_server()
+        self.wait(lambda: SERVER in self.window.server_rows and not self.window.busy
+                  and not self.window.server_rows[SERVER]["enabled"])
+        self.assertFalse(self.api.catalog[0]["enabled"])
+        self.window.return_users()
+        self.wait(lambda: self.window.view == "users" and USER in self.window.users
+                  and not self.window.busy)
+        self.window.show_servers()
+        self.wait(lambda: SERVER in self.window.server_rows and not self.window.busy)
+        self.window.logout()
+        self.wait(lambda: not self.window.authenticated and not self.window.busy)
+        self.assertEqual(self.window.server_rows, {})
 
     def test_failed_logout_clears_dashboard(self):
         self.sign_in()
