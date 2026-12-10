@@ -242,3 +242,37 @@ class MasterApi:
             raise ApiError("Explicit access change confirmation required")
         path = "/v1/admin/users/" + identifier(user_id) + "/servers/" + identifier(server_id)
         self._request("PUT" if granted else "DELETE", path, expected=204)
+
+
+    @staticmethod
+    def _regular_user(row):
+        if (not isinstance(row, dict) or row.get("role") != "user"
+                or type(row.get("enabled")) is not bool
+                or not isinstance(row.get("username"), str)
+                or not re.fullmatch(r"[a-z0-9_.-]{3,64}", row["username"])):
+            raise ApiError("Invalid account response")
+        return {"id": identifier(row.get("id")), "username": row["username"],
+                "enabled": row["enabled"]}
+
+    def create_user(self, username, password, *, confirmed=False):
+        if confirmed is not True:
+            raise ApiError("Explicit account creation confirmation required")
+        if (not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{3,64}", username)
+                or not isinstance(password, str) or not 12 <= len(password) <= 256):
+            raise ApiError("Invalid username or password length")
+        row = self._regular_user(self._request(
+            "POST", "/v1/admin/users", payload={"username": username, "password": password},
+            expected=201))
+        if row["username"] != username.lower() or not row["enabled"]:
+            raise ApiError("Unverified account creation; refresh inventory")
+        return row
+
+    def set_user_enabled(self, user_id, enabled, *, confirmed=False):
+        if confirmed is not True or type(enabled) is not bool:
+            raise ApiError("Explicit account state change confirmation required")
+        user_id = identifier(user_id)
+        row = self._regular_user(self._request(
+            "PATCH", "/v1/admin/users/" + user_id, payload={"enabled": enabled}))
+        if row["id"] != user_id or row["enabled"] is not enabled:
+            raise ApiError("Unverified account state; refresh inventory")
+        return row
