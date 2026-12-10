@@ -408,3 +408,37 @@ def test_server_disable_queue_is_persistent(env):
                    json={"enabled": False}).status_code == 200
     intent = c.get("/v1/admin/peer-intents", headers=master).json()[0]
     assert intent["desired_action"] == "remove" and intent["applied"] is False
+
+
+def test_admin_user_server_grant_inventory_is_scoped(env):
+    from uuid import uuid4
+
+    c, _ = env
+    a = login(c)
+    alice, alice_headers = add_user(c, a, "alice")
+    bob, bob_headers = add_user(c, a, "bob")
+    first = add_server(c, a, "First")
+    second = add_server(c, a, "Second")
+    alice_path = f"/v1/admin/users/{alice}/servers"
+    bob_path = f"/v1/admin/users/{bob}/servers"
+    assert c.get(alice_path).status_code == 401
+    assert c.get(alice_path, headers=alice_headers).status_code == 403
+    assert c.get(alice_path, headers=bob_headers).status_code == 403
+    assert c.get(f"/v1/admin/users/{uuid4()}/servers", headers=a).status_code == 404
+    admin_id = c.get("/v1/auth/me", headers=a).json()["id"]
+    assert c.get(f"/v1/admin/users/{admin_id}/servers", headers=a).status_code == 404
+    assert c.put(f"{alice_path}/{first}", headers=a).status_code == 204
+    assert c.put(f"{bob_path}/{second}", headers=a).status_code == 204
+    assert c.patch(f"/v1/admin/servers/{first}", headers=a, json={"enabled": False}).status_code == 200
+    rows = c.get(alice_path, headers=a).json()
+    assert {row["id"]: row["granted"] for row in rows} == {first: True, second: False}
+    assert next(row for row in rows if row["id"] == first)["enabled"] is False
+    assert {row["id"]: row["granted"] for row in c.get(bob_path, headers=a).json()} == {
+        first: False, second: True}
+    assert c.get(alice_path + "?limit=1&offset=0", headers=a).json() == rows[:1]
+    assert c.get(alice_path + "?limit=1&offset=1", headers=a).json() == rows[1:]
+    assert c.get(alice_path + "?limit=101", headers=a).status_code == 422
+    assert c.delete(f"{alice_path}/{first}", headers=a).status_code == 204
+    assert all(not row["granted"] for row in c.get(alice_path, headers=a).json())
+    assert c.get(bob_path, headers=a).json() == [
+        {**row, "granted": row["id"] == second} for row in rows]
