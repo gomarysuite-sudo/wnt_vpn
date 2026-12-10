@@ -31,6 +31,8 @@ class Handler(BaseHTTPRequestHandler):
         self.server.calls.append(("GET", self.path))
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
             self.send_json(401, {})
+        elif self.path == f"/v1/admin/users/{USER}/servers?limit=50&offset=0":
+            self.send_json(200, [{**row, "granted": self.server.granted} for row in self.server.catalog])
         elif self.path == "/v1/admin/servers?limit=50&offset=0":
             self.send_json(200, self.server.catalog)
         elif self.path == "/v1/admin/users?limit=50&offset=0":
@@ -66,6 +68,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(404, {})
 
 
+    def _change_grant(self, granted):
+        self.server.calls.append(("PUT" if granted else "DELETE", self.path))
+        if self.headers.get("Authorization") != "Bearer " + TOKEN:
+            self.send_json(401, {})
+        elif self.path == f"/v1/admin/users/{USER}/servers/{SERVER}":
+            self.server.granted = granted
+            self.send_response(204)
+            self.end_headers()
+        else:
+            self.send_json(404, {})
+
+    def do_PUT(self):
+        self._change_grant(True)
+
+    def do_DELETE(self):
+        self._change_grant(False)
+
     def do_PATCH(self):
         self.server.calls.append(("PATCH", self.path))
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
@@ -83,6 +102,7 @@ class MasterApiTests(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.calls = []
         self.server.catalog = []
+        self.server.granted = False
         self.server.role = "admin"
         self.server.revocation = "pending_agent"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -174,6 +194,30 @@ class MasterApiTests(unittest.TestCase):
         self.server.catalog = [row, row]
         with self.assertRaises(ApiError):
             self.api.servers()
+
+    def test_user_server_access_workflow(self):
+        self.login()
+        self.api.create_server(**SERVER_FIELDS, confirmed=True)
+        self.assertFalse(self.api.user_server_access(USER)[0][0]["granted"])
+        calls = list(self.server.calls)
+        with self.assertRaises(ApiError):
+            self.api.set_user_server_access(USER, SERVER, True)
+        with self.assertRaises(ApiError):
+            self.api.set_user_server_access("../admin", SERVER, True, confirmed=True)
+        with self.assertRaises(ApiError):
+            self.api.set_user_server_access(USER, SERVER, "true", confirmed=True)
+        self.assertEqual(calls, self.server.calls)
+        self.api.set_user_server_access(USER, SERVER, True, confirmed=True)
+        self.assertTrue(self.api.user_server_access(USER)[0][0]["granted"])
+        self.api.set_user_server_access(USER, SERVER, False, confirmed=True)
+        self.assertFalse(self.api.user_server_access(USER)[0][0]["granted"])
+
+    def test_invalid_grant_inventory_is_rejected(self):
+        self.login()
+        self.api.create_server(**SERVER_FIELDS, confirmed=True)
+        self.server.granted = "true"
+        with self.assertRaises(ApiError):
+            self.api.user_server_access(USER)
 
     def test_transport(self):
         for origin in (self.origin, "http://example.org", "https://user:pass@example.org",
