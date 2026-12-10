@@ -22,6 +22,10 @@ class MasterWindow:
         self.busy = False
         self.closing = False
         self.authenticated = False
+        self.view = "login"
+        self.server_rows = {}
+        self.server_offset = 0
+        self.servers_more = False
         self.user_offset = self.device_offset = 0
         self.users_more = self.devices_more = False
         self.user_id = None
@@ -66,6 +70,10 @@ class MasterWindow:
 
     def show_login(self):
         self.authenticated = False
+        self.view = "login"
+        self.server_rows.clear()
+        self.server_offset = 0
+        self.servers_more = False
         self.clear_body()
         self.controls = []
         self.user_id = None
@@ -101,6 +109,7 @@ class MasterWindow:
         self.refresh_users()
 
     def show_dashboard(self):
+        self.view = "users"
         self.clear_body()
         self.controls = []
         toolbar = ttk.Frame(self.body)
@@ -109,6 +118,7 @@ class MasterWindow:
                   font=("Segoe UI", 15, "bold")).pack(side="left")
         self.add_button(toolbar, "Sign out", self.logout, side="right")
         self.add_button(toolbar, "Refresh", self.refresh_users, side="right")
+        self.add_button(toolbar, "Servers", self.show_servers, side="right")
         content = ttk.Frame(self.body)
         content.pack(fill="both", expand=True, pady=12)
         content.columnconfigure(0, weight=1)
@@ -136,6 +146,124 @@ class MasterWindow:
                   foreground=MUTED, wraplength=650).pack(anchor="w", pady=4)
         self.update_controls()
 
+
+    def show_servers(self):
+        if self.busy or self.closing:
+            return
+        self.view = "servers"
+        self.clear_body()
+        self.controls = []
+        bar = ttk.Frame(self.body)
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Server catalog", font=("Segoe UI", 15, "bold")).pack(side="left")
+        self.add_button(bar, "Sign out", self.logout, side="right")
+        self.add_button(bar, "Users", self.return_users, side="right")
+        self.add_button(bar, "Refresh", self.refresh_servers, side="right")
+        panel = ttk.Frame(self.body)
+        panel.pack(fill="both", expand=True, pady=8)
+        self.server_tree = self.tree(panel, ("name", "region", "endpoint", "protocol", "status"),
+                                     ("Name", "Region", "Endpoint", "Protocol", "Catalog"))
+        for col, width in (("name", 140), ("region", 100), ("endpoint", 190),
+                           ("protocol", 125), ("status", 90)):
+            self.server_tree.column(col, width=width)
+        self.server_tree.bind("<<TreeviewSelect>>", lambda _: self.update_controls())
+        nav = ttk.Frame(self.body)
+        nav.pack(fill="x")
+        self.s_prev = self.add_button(nav, "Previous", lambda: self.change_servers(-50))
+        self.s_next = self.add_button(nav, "Next", lambda: self.change_servers(50))
+        self.s_toggle = self.add_button(nav, "Enable / disable selected", self.toggle_server)
+        form = ttk.Frame(self.body)
+        form.pack(fill="x", pady=6)
+        self.server_entries = []
+        for i, (label, width) in enumerate((("Name", 18), ("Region", 12),
+                                            ("Host / IP", 22), ("Port", 7))):
+            ttk.Label(form, text=label).grid(row=0, column=i, sticky="w")
+            entry = ttk.Entry(form, width=width)
+            entry.grid(row=1, column=i, padx=(0, 5), sticky="ew")
+            form.columnconfigure(i, weight=1)
+            self.server_entries.append(entry)
+            self.controls.append(entry)
+        ttk.Label(form, text="Protocol").grid(row=0, column=4, sticky="w")
+        self.protocol = tk.StringVar(value="amneziawg")
+        combo = ttk.Combobox(form, textvariable=self.protocol, state="readonly",
+                             width=18, values=("amneziawg", "wireguard", "vless",
+                             "openvpn", "openvpn-cloak", "openvpn-shadowsocks", "ikev2"))
+        combo.grid(row=1, column=4, sticky="ew")
+        self.controls.append(combo)
+        self.add_button(self.body, "Register catalog entry", self.register_server,
+                        style="Accent.TButton")
+        ttk.Label(self.body, text="Catalog metadata only: no VPS installation, health check or tunnel shutdown.",
+                  foreground=MUTED, wraplength=680).pack(anchor="w", pady=5)
+        self.refresh_servers()
+
+    def return_users(self):
+        if self.busy or self.closing:
+            return
+        self.show_dashboard()
+        self.refresh_users()
+
+    def refresh_servers(self):
+        if self.busy or self.closing:
+            return
+        self.clear_inventory()
+        offset = self.server_offset
+        self.submit(lambda: self.api.servers(offset), self.display_servers)
+
+    def display_servers(self, result):
+        rows, self.servers_more = result
+        for row in rows:
+            self.server_rows[row["id"]] = row
+            host = row["endpoint"]
+            endpoint = ("[" + host + "]" if ":" in host else host) + ":" + str(row["port"])
+            self.server_tree.insert("", "end", iid=row["id"], values=(
+                row["name"], row["region"], endpoint, row["protocol"],
+                "Enabled" if row["enabled"] else "Disabled"))
+
+    def change_servers(self, delta):
+        if self.busy or self.closing:
+            return
+        self.server_offset = max(0, self.server_offset + delta)
+        self.refresh_servers()
+
+    def register_server(self):
+        if self.busy or self.closing:
+            return
+        name, region, endpoint, port = (entry.get() for entry in self.server_entries)
+        try:
+            if not port.isascii() or not port.isdigit() or len(port) > 5:
+                raise ValueError()
+            values = MasterApi._server_fields(name, region, endpoint, int(port), self.protocol.get())
+        except (ValueError, ApiError):
+            messagebox.showerror("Server catalog", "Check server fields.", parent=self.root)
+            return
+        if not messagebox.askyesno("Register server metadata",
+                                   "Register " + values["name"] + "?\nThis does not provision a VPS.",
+                                   parent=self.root):
+            return
+        self.submit(lambda: self.api.create_server(**values, confirmed=True), self.server_created)
+
+    def server_created(self, _):
+        for entry in self.server_entries:
+            entry.delete(0, tk.END)
+        self.refresh_servers()
+
+    def toggle_server(self):
+        if self.busy or self.closing:
+            return
+        selection = self.server_tree.selection()
+        row = self.server_rows.get(selection[0]) if selection else None
+        if not row:
+            return
+        enabled = not row["enabled"]
+        warning = ("Enabling does not restore revoked peer access."
+                   if enabled else "Disabling queues peer removals; live VPN shutdown is not confirmed.")
+        if not messagebox.askyesno("Confirm catalog state",
+                                   ("Enable " if enabled else "Disable ") + row["name"] +
+                                   "?\n" + row["id"] + "\n" + warning, parent=self.root):
+            return
+        self.submit(lambda: self.api.set_server_enabled(row["id"], enabled, confirmed=True),
+                    lambda _: self.refresh_servers())
+
     def add_button(self, parent, text, callback, *, side="left", style="TButton"):
         button = ttk.Button(parent, text=text, command=callback, style=style)
         button.pack(side=side, padx=3, pady=5)
@@ -157,7 +285,15 @@ class MasterWindow:
     def update_controls(self):
         for widget in self.controls:
             widget.state(["disabled"] if self.busy or self.closing else ["!disabled"])
-        if self.authenticated:
+        if self.authenticated and self.view == "servers":
+            selected = self.server_tree.selection()
+            row = self.server_rows.get(selected[0]) if selected else None
+            for button, allowed in ((self.s_prev, self.server_offset > 0),
+                                    (self.s_next, self.servers_more),
+                                    (self.s_toggle, row is not None)):
+                if not allowed or self.busy or self.closing:
+                    button.state(["disabled"])
+        elif self.authenticated and self.view == "users":
             selected = self.device_tree.selection()
             valid = bool(selected and self.devices.get(selected[0], {}).get("enabled"))
             for button, allowed in ((self.u_prev, self.user_offset > 0),
@@ -222,6 +358,11 @@ class MasterWindow:
         self.empty_tree(self.device_tree)
 
     def clear_inventory(self):
+        if self.view == "servers":
+            self.server_rows.clear()
+            self.servers_more = False
+            self.empty_tree(self.server_tree)
+            return
         self.users.clear()
         self.user_id = None
         self.users_more = False
@@ -249,7 +390,7 @@ class MasterWindow:
                                   values=(row["username"], "Enabled" if row["enabled"] else "Disabled"))
 
     def on_user(self, _):
-        if self.busy:
+        if self.busy or self.view != "users":
             return
         selected = self.user_tree.selection()
         if not selected or selected[0] not in self.users:

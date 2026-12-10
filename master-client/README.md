@@ -51,3 +51,22 @@ display, in addition to the existing HTTP contract tests. These tests are not
 evidence of real controller integration or production VPN functionality.
 No installer, VPN engine, production logo asset or full administration suite
 is included in this milestone.
+
+
+## Server catalog administration
+
+After signing in, select Servers to browse paginated catalog records.
+Register a catalog entry with its name, region, IP/DNS endpoint, port,
+and supported protocol. Registration and enable/disable operations
+require explicit confirmation. No SSH, VPS credentials, or privileged
+network commands are involved.
+
+Disabling a server changes catalog authorization and requests peer removal
+in the Control Server. It does not confirm live tunnel termination or
+server shutdown. Enabling a server does not automatically restore revoked
+peer access. The status column indicates catalog state, not availability.
+On request failure refresh the inventory before deciding whether to retry
+an operation; registration is not automatically retried.
+
+API contract tests and graphical smoke tests use local test fixtures.
+A real controller and VPN node end-to-end test remains a separate gate.
