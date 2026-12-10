@@ -186,6 +186,8 @@ class MasterWindow:
         threading.Thread(target=run, daemon=True).start()
 
     def poll(self):
+        if self.closing and not self.busy:
+            return  # Only wait_close consumes the final logout result.
         try:
             done, value, error = self.results.get_nowait()
         except queue.Empty:
@@ -196,6 +198,8 @@ class MasterWindow:
                 self.finish_close()
                 return
             if error:
+                if done == self.logged_out:
+                    self.show_login()  # API logout always discards its local token.
                 # Any request failure invalidates the visible inventory, so
                 # stale selections cannot trigger a second mutation.
                 if self.authenticated:
@@ -313,7 +317,11 @@ class MasterWindow:
 
     def logout(self):
         if not self.busy:
-            self.submit(self.api.logout, lambda _: self.show_login())
+            self.submit(self.api.logout, self.logged_out)
+
+    def logged_out(self, _):
+        self.show_login()
+        self.status.set("Administrator login required.")
 
     def close(self):
         if self.closing:
