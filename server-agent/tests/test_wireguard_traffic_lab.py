@@ -26,7 +26,8 @@ def run(*args, prefix=(), data=None, expect=0):
     result = subprocess.run(
         [*prefix, *args], input=data, capture_output=True, text=True,
         timeout=15, check=False, env=ENV)
-    if result.returncode != expect:
+    expected = expect if isinstance(expect, tuple) else (expect,)
+    if result.returncode not in expected:
         pytest.fail("Isolated traffic lab command failed: " + args[0] + " " + args[1])
     return result.stdout.strip()
 
@@ -124,8 +125,10 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
         # directions after revocation. No fallback route to the test peer.
         run(PING, "-n", "-c", "1", "-W", "2", "192.0.2.2")
         run(PING, "-n", "-c", "1", "-W", "2", "192.0.2.1", prefix=peer)
-        run(PING, "-n", "-c", "1", "-W", "2", "198.51.100.2", expect=1)
-        run(PING, "-n", "-c", "1", "-W", "2", "198.51.100.1", prefix=peer, expect=1)
+        assert "dev labwg0" in run(IP, "route", "get", "198.51.100.2")
+        assert "dev labwg1" in run(IP, "route", "get", "198.51.100.1", prefix=peer)
+        run(PING, "-n", "-c", "1", "-W", "2", "198.51.100.2", expect=(1, 2))
+        run(PING, "-n", "-c", "1", "-W", "2", "198.51.100.1", prefix=peer, expect=(1, 2))
     finally:
         # Outer namespace is released by unshare when the test exits.
         if child.stdin:
