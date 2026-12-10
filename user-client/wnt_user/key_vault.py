@@ -10,6 +10,7 @@ import hmac
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 
 from .api import ApiError, identifier
@@ -113,6 +114,23 @@ class KeyVault:
             ("WNT-WG-KEY-v1:" + ":".join([controller_id, *ids])).encode("ascii")
         ).digest()
 
+    def has_record(self, controller_id, account_id, device_id, server_id):
+        """Distinguish absence from an unreadable or suspicious existing record."""
+        binding = self._binding(controller_id, account_id, device_id, server_id)
+        target = self.directory / (binding.hex() + ".dpapi")
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            if not self.directory.is_dir():
+                raise VaultError("Key vault directory unavailable") from None
+            return False
+        except OSError:
+            raise VaultError("Cannot inspect protected key record") from None
+        if (not stat.S_ISREG(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & 0x400):
+            raise VaultError("Unsafe protected key record")
+        return True
+
     def store(self, pair, controller_id, account_id, device_id, server_id):
         binding = self._binding(controller_id, account_id, device_id, server_id)
         target = self.directory / (binding.hex() + ".dpapi")
@@ -154,6 +172,8 @@ class KeyVault:
     def load(self, adapter, controller_id, account_id, device_id, server_id):
         binding = self._binding(controller_id, account_id, device_id, server_id)
         target = self.directory / (binding.hex() + ".dpapi")
+        if not self.has_record(controller_id, account_id, device_id, server_id):
+            raise VaultError("Protected key record unavailable")
         try:
             with target.open("rb") as handle:
                 protected = handle.read(16385)
