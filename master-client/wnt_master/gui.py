@@ -66,7 +66,7 @@ class MasterWindow:
         self.body = ttk.Frame(root, padding=24)
         self.body.pack(fill="both", expand=True)
         self.show_login()
-        root.after(60, self.poll)
+        self.poll_id = root.after(60, self.poll)
 
     def clear_body(self):
         for widget in self.body.winfo_children():
@@ -423,9 +423,11 @@ class MasterWindow:
             except Exception:
                 self.results.put((done, None, "Unexpected client error; refresh before retrying."))
 
-        threading.Thread(target=run, daemon=True).start()
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
 
     def poll(self):
+        self.poll_id = None
         if self.closing and not self.busy:
             return  # Only wait_close consumes the final logout result.
         try:
@@ -433,6 +435,8 @@ class MasterWindow:
         except queue.Empty:
             pass
         else:
+            self.worker.join()
+            self.worker = None
             self.busy = False
             if self.closing:
                 self.finish_close()
@@ -450,7 +454,7 @@ class MasterWindow:
                 self.status.set("Ready.")
                 done(value)
             self.update_controls()
-        self.root.after(60, self.poll)
+        self.poll_id = self.root.after(60, self.poll)
 
     @staticmethod
     def empty_tree(tree):
@@ -582,6 +586,9 @@ class MasterWindow:
             self.finish_close()
 
     def finish_close(self):
+        if self.poll_id is not None:
+            self.root.after_cancel(self.poll_id)
+            self.poll_id = None
         # No concurrent logout while an API mutation is in progress.
         def logout_worker():
             try:
@@ -591,16 +598,20 @@ class MasterWindow:
             finally:
                 self.results.put((None, None, None))
 
-        threading.Thread(target=logout_worker, daemon=True).start()
+        self.worker = threading.Thread(target=logout_worker, daemon=True)
+        self.worker.start()
         self.status.set("Closing session...")
-        self.root.after(60, self.wait_close)
+        self.close_id = self.root.after(60, self.wait_close)
 
     def wait_close(self):
+        self.close_id = None
         try:
             self.results.get_nowait()
         except queue.Empty:
-            self.root.after(60, self.wait_close)
+            self.close_id = self.root.after(60, self.wait_close)
         else:
+            self.worker.join()
+            self.worker = None
             self.root.destroy()
 
 
