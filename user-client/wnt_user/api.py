@@ -1,6 +1,7 @@
 """Separate regular-user client. Catalog authorization is not VPN connectivity."""
 import base64
 import binascii
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -41,6 +42,33 @@ class UserApi:
         self._url = url
         self._port = port
         self._token = None
+
+    def controller_identity(self):
+        """Stable identity of the explicitly configured controller origin.
+
+        This is not a certificate pin or proof of a server installation's
+        identity. HTTPS verification still occurs on each request.
+        """
+        host = self._url.hostname
+        try:
+            host = str(ipaddress.ip_address(host))
+            if "%" in host:
+                raise ValueError()
+        except ValueError:
+            try:
+                host = host.encode("idna").decode("ascii").lower().rstrip(".")
+            except UnicodeError:
+                raise ApiError("Invalid controller host") from None
+            if (not host or len(host) > 253 or any(not re.fullmatch(
+                    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                    for label in host.split("."))):
+                raise ApiError("Invalid controller host")
+        port = self._port if self._port is not None else (443 if self._url.scheme == "https" else 80)
+        if not 1 <= port <= 65535:
+            raise ApiError("Invalid controller port")
+        return hashlib.sha256(json.dumps(
+            ["WNT-controller-origin-v1", self._url.scheme, host, port],
+            separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
 
     def _request(self, method, path, *, payload=None, authenticated=True, expected=200):
         headers = {"Accept": "application/json", "Cache-Control": "no-store"}
