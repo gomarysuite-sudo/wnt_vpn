@@ -17,10 +17,14 @@ on:
       - develop
     paths:
       - 'control-server/**'
+      - 'master-client/**'
+      - 'server-agent/**'
       - '.github/workflows/control-server.yml'
   pull_request:
     paths:
       - 'control-server/**'
+      - 'master-client/**'
+      - 'server-agent/**'
       - '.github/workflows/control-server.yml'
 permissions:
   contents: read
