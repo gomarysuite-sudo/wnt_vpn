@@ -38,7 +38,10 @@ def _checked_path(path, *, existing=True):
     try:
         path = Path(path)
         if (not path.is_absolute() or re.fullmatch(r"[A-Za-z]:", path.drive) is None
-                or ".." in path.parts or path == path.parent):
+                or ".." in path.parts or path == path.parent
+                or any(part.endswith((" ", ".")) or ":" in part
+                       for part in path.parts[1:])
+                or path.is_reserved()):
             raise DirectorySecurityError("Absolute local Windows directory required")
         for part in reversed((path, *path.parents) if existing else tuple(path.parents)):
             info = part.lstat()
