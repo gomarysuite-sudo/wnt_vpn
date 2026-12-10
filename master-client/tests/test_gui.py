@@ -1,3 +1,4 @@
+import gc
 import os
 import time
 import tkinter as tk
@@ -90,9 +91,19 @@ class GuiTests(unittest.TestCase):
     def tearDown(self):
         try:
             if self.root.winfo_exists():
+                if self.window.poll_id is not None:
+                    self.root.after_cancel(self.window.poll_id)
+                if self.window.busy:
+                    self.window.worker.join(timeout=10)
                 self.root.destroy()
         except tk.TclError:
             pass
+        finally:
+            # Release Tk objects and cycles on the owning thread before a
+            # subsequent test starts a new API worker.
+            self.window = None
+            self.root = None
+            gc.collect()
 
     def wait(self, predicate):
         deadline = time.monotonic() + 5
