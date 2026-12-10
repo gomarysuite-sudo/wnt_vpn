@@ -81,3 +81,15 @@ the inventory after the controller acknowledgment. Failed requests clear the
 visible rows; refresh before retrying. Grants are authorization records, not
 evidence of provisioned keys, active tunnels or completed VPN revocation.
 This feature requires the matching updated Control Server API.
+
+
+## Account administration
+
+The Users screen supports creation of regular accounts with a confirmed
+password (12–256 characters) and confirmed enable/disable operations.
+The client clears both password entry fields before submitting or on
+validation failure. Account creation grants no VPN server access by
+default. Disabling an account revokes its API sessions and queues peer
+removals on the controller; it does not prove that a live VPN tunnel has
+terminated. Re-enabling does not restore previously removed peers.
+Refresh inventory before retrying uncertain requests.
