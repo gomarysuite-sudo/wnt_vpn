@@ -1,0 +1,122 @@
+import os
+import time
+import tkinter as tk
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from wnt_master.api import ApiError
+from wnt_master.gui import MasterWindow
+
+
+USER, DEVICE = str(uuid4()), str(uuid4())
+
+
+class FakeApi:
+    def __init__(self):
+        self.enabled = True
+        self.logouts = 0
+        self.fail_logout = False
+        self.calls = []
+
+    def login(self, username, password, code):
+        self.calls.append(("login", username))
+        if (username, password, code) != ("master", "test-password", "123456"):
+            raise ApiError("Invalid login")
+
+    def users(self, offset):
+        return [{"id": USER, "username": "demo", "enabled": True}], False
+
+    def devices(self, user_id, offset):
+        if user_id != USER:
+            raise ApiError("Wrong user")
+        return [{"id": DEVICE, "platform": "windows", "enabled": self.enabled}], False
+
+    def revoke(self, user_id, device_id, *, confirmed=False):
+        if (user_id, device_id, confirmed) != (USER, DEVICE, True):
+            raise ApiError("Wrong target")
+        self.enabled = False
+        return {"vpn_revocation": "pending_agent"}
+
+    def logout(self):
+        self.logouts += 1
+        if self.fail_logout:
+            raise ApiError("Logout unavailable")
+
+
+@unittest.skipUnless(os.environ.get("WNT_GUI_TEST") == "1", "requires graphical test environment")
+class GuiTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tk.Tk()
+        self.api = FakeApi()
+        self.window = MasterWindow(self.root, self.api)
+        self.dialogs = [
+            patch("wnt_master.gui.messagebox.askyesno", return_value=True),
+            patch("wnt_master.gui.messagebox.showinfo"),
+            patch("wnt_master.gui.messagebox.showerror"),
+        ]
+        for dialog in self.dialogs:
+            dialog.start()
+            self.addCleanup(dialog.stop)
+
+    def tearDown(self):
+        try:
+            if self.root.winfo_exists():
+                self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def wait(self, predicate):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.root.update()
+            if predicate():
+                return
+            time.sleep(.02)
+        self.fail("GUI state did not settle")
+
+    def sign_in(self):
+        for entry, value in zip(self.window.entries, ("master", "test-password", "123456")):
+            entry.insert(0, value)
+        self.window.login()
+        self.wait(lambda: self.window.authenticated and USER in self.window.users
+                  and not self.window.busy)
+
+    def test_device_revocation_and_signout(self):
+        self.sign_in()
+        self.window.user_tree.selection_set(USER)
+        self.wait(lambda: DEVICE in self.window.devices and not self.window.busy)
+        self.window.device_tree.selection_set(DEVICE)
+        self.window.revoke()
+        self.wait(lambda: not self.window.busy and DEVICE in self.window.devices
+                  and self.window.devices[DEVICE]["enabled"] is False)
+        self.assertFalse(self.api.enabled)
+        self.window.logout()
+        self.wait(lambda: not self.window.authenticated and not self.window.busy)
+        self.assertEqual(self.api.logouts, 1)
+
+    def test_failed_logout_clears_dashboard(self):
+        self.sign_in()
+        self.api.fail_logout = True
+        self.window.logout()
+        self.wait(lambda: not self.window.authenticated and not self.window.busy)
+        self.assertEqual(self.window.users, {})
+        self.assertEqual(self.window.devices, {})
+
+    def test_idle_close_destroys_window(self):
+        self.sign_in()
+        self.window.close()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                self.root.update()
+                self.root.winfo_exists()
+            except tk.TclError:
+                self.assertEqual(self.api.logouts, 1)
+                return
+            time.sleep(.02)
+        self.fail("GUI did not close")
+
+
+if __name__ == "__main__":
+    unittest.main()
