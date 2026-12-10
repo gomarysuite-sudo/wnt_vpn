@@ -98,7 +98,8 @@ class UserApi:
         self._token = token
         try:
             row = self._account(data.get("user"))
-            if row["username"] != username.lower() or self.me() != row:
+            if (row["username"] != username.lower()
+                    or self._account(self._request("GET", "/v1/auth/me")) != row):
                 raise ApiError("Unverified account")
         except ApiError:
             try:
