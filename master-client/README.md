@@ -93,3 +93,20 @@ default. Disabling an account revokes its API sessions and queues peer
 removals on the controller; it does not prove that a live VPN tunnel has
 terminated. Re-enabling does not restore previously removed peers.
 Refresh inventory before retrying uncertain requests.
+
+
+## Diagnostic report administration
+
+The Reports screen lists consent-based reports from the controller with
+pagination and filters for new, investigating, and resolved. Selecting a
+report displays its identifiers, versions, network classification and
+allowlisted event codes with elapsed times. The client reconstructs the
+displayed fields and does not render arbitrary raw logs, configurations,
+or unknown response fields. Status changes require confirmation and
+refresh the filtered list; a resolved status is a support workflow state,
+not evidence of a repaired VPN connection.
+
+This screen does not collect or upload diagnostics, export them to files,
+or perform remote commands. Report generation and explicit preview/consent
+remain User-client integration tasks. Real controller and node tests are
+still required before a release.
