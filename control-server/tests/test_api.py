@@ -466,3 +466,94 @@ def test_revocation_inventory_pending_and_permissions(env):
         "result_status": None, "observed_at": None, "imported_at": None}]
     assert c.get(path + "?limit=1&offset=1", headers=master).json() == []
     assert c.get(path + "?limit=101", headers=master).status_code == 422
+
+
+@pytest.fixture
+def local_controller(env):
+    """Serve the real test application over a reserved loopback socket."""
+    import socket
+    import threading
+    import time
+    import uvicorn
+
+    c, db = env
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(
+            c.app, log_level="error", access_log=False, lifespan="off",
+            proxy_headers=False, timeout_graceful_shutdown=3))
+        worker = threading.Thread(target=server.run, kwargs={"sockets": [listener]},
+                                  daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not server.started and worker.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert server.started and worker.is_alive(), "Loopback controller did not start"
+            yield f"http://127.0.0.1:{port}", c.app, db
+        finally:
+            server.should_exit = True
+            worker.join(timeout=10)
+            assert not worker.is_alive(), "Loopback controller did not stop"
+
+
+def test_master_real_controller_workflow(local_controller, monkeypatch):
+    from pathlib import Path
+    import httpx
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "master-client"))
+    from wnt_master.api import ApiError, MasterApi
+
+    origin, app, _ = local_controller
+    master = MasterApi(origin, allow_local_http=True)
+    code = pyotp.TOTP(app.state.test_totp_secret).at(app.state.test_epoch)
+    master.login("master", PASSWORD, code)
+    app.state.test_epoch += 30
+    try:
+        user = master.create_user("Alice", PASSWORD, confirmed=True)
+        user_id = user["id"]
+        assert user in master.users()[0]
+        server = master.create_server("Integration lab", "DE", "192.0.2.10", 51820,
+                                      "wireguard", confirmed=True)
+        server_id = server["id"]
+        assert server in master.servers()[0]
+        assert not master.user_server_access(user_id)[0][0]["granted"]
+        master.set_user_server_access(user_id, server_id, True, confirmed=True)
+        assert master.user_server_access(user_id)[0][0]["granted"]
+
+        with httpx.Client(base_url=origin, trust_env=False, timeout=8) as client:
+            response = client.post("/v1/auth/login",
+                                   json={"username": "alice", "password": PASSWORD})
+            assert response.status_code == 200
+            client.headers["Authorization"] = "Bearer " + response.json()["access_token"]
+            assert client.get("/v1/servers").json() == [server]
+            device = client.post("/v1/devices", json={"platform": "windows"})
+            assert device.status_code == 201
+            device_id = device.json()["id"]
+            assert master.devices(user_id)[0][0]["id"] == device_id
+            peer = client.post(f"/v1/devices/{device_id}/peers/{server_id}",
+                               json={"public_key": _test_public_key(7)})
+            assert peer.status_code == 202
+            report = client.post("/v1/diagnostics", json={
+                "consent": True, "device_id": device_id, "server_id": server_id,
+                "app_version": "1.0", "engine_version": "1.2.3",
+                "engine": "amnezia", "protocol": "wireguard", "network": "wifi",
+                "events": [{"code": "WNT-1005", "elapsed_ms": 1500}]})
+            assert report.status_code == 201
+            report_id = report.json()["id"]
+            assert master.diagnostics(status="new")[0][0]["id"] == report_id
+            assert master.set_report_status(report_id, "investigating",
+                                            confirmed=True)["status"] == "investigating"
+            assert client.get("/v1/diagnostics").json()[0]["status"] == "investigating"
+            assert master.revocations() == ([], False)
+            assert master.revoke(user_id, device_id, confirmed=True)["vpn_revocation"] == "pending_agent"
+            removal = master.revocations()[0][0]
+            assert removal["intent_id"] == peer.json()["id"]
+            assert removal["revision"] == 2 and removal["status"] == "pending_agent"
+            assert master.set_user_enabled(user_id, False, confirmed=True)["enabled"] is False
+            assert client.get("/v1/auth/me").status_code == 401
+    finally:
+        master.logout()
+    with pytest.raises(ApiError, match="login required"):
+        master.users()
