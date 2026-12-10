@@ -120,3 +120,20 @@ absence observed. Observation details show the user, intent, result and
 UTC observation/import times. Refresh fetches a new page. This is a
 read-only view, not a live health probe, and no public key or raw receipt
 is displayed. An imported observation is historical evidence only.
+
+
+## Controller integration gate
+
+The controller test suite includes a loopback Uvicorn test with the real
+MasterApi, a disposable database (SQLite or CI PostgreSQL), MFA, account
+creation, catalog grants, device enrollment, diagnostic status, removal
+intent, pinned signed agent observation, account disable and logout.
+The agent command runner is simulated; no kernel interface or remote VPS
+is changed. The test checks the HTTP API contract, not GUI appearance, TLS
+deployment, VPN data traffic, DNS, IPv6 or permanent revocation.
+
+Run from control-server after installing requirements-dev.txt:
+
+    PYTHONPATH=../server-agent python -m pytest -q -k master_real_controller_workflow
+
+The Control Server CI path filters include Master and server-agent changes.
