@@ -10,7 +10,7 @@ from wnt_master.api import ApiError
 from wnt_master.gui import MasterWindow
 
 
-USER, DEVICE, SERVER, NEW_USER = (str(uuid4()) for _ in range(4))
+USER, DEVICE, SERVER, NEW_USER, REPORT = (str(uuid4()) for _ in range(5))
 
 
 class FakeApi:
@@ -20,6 +20,11 @@ class FakeApi:
         self.fail_logout = False
         self.calls = []
         self.catalog = []
+        self.reports = [{"id": REPORT, "user_id": USER, "device_id": DEVICE,
+                         "server_id": None, "app_version": "1.2.3", "engine_version": "2.0",
+                         "engine": "amnezia", "network": "wifi", "platform": "windows",
+                         "protocol": "wireguard", "created_at": 1760000000, "status": "new",
+                         "events": [{"code": "WNT-1001", "elapsed_ms": 250}]}]
         self.granted = False
         self.accounts = [{"id": USER, "username": "demo", "enabled": True}]
 
@@ -83,6 +88,15 @@ class FakeApi:
         if (user_id, server_id, confirmed) != (USER, SERVER, True):
             raise ApiError("Invalid grant target")
         self.granted = granted
+
+    def diagnostics(self, offset, status=None):
+        return [dict(row) for row in self.reports if status is None or row["status"] == status], False
+
+    def set_report_status(self, report_id, status, *, confirmed=False):
+        if report_id != REPORT or not confirmed:
+            raise ApiError("Invalid report mutation")
+        self.reports[0]["status"] = status
+        return dict(self.reports[0])
 
     def logout(self):
         self.logouts += 1
@@ -233,6 +247,32 @@ class GuiTests(unittest.TestCase):
         self.window.toggle_account()
         self.wait(lambda: NEW_USER in self.window.users and not self.window.busy
                   and self.window.users[NEW_USER]["enabled"])
+
+    def test_report_filters_details_status_and_cleanup(self):
+        self.sign_in()
+        self.window.show_reports()
+        self.wait(lambda: REPORT in self.window.report_rows and not self.window.busy)
+        self.window.report_tree.selection_set(REPORT)
+        self.wait(lambda: "WNT-1001" in self.window.report_text.get("1.0", tk.END))
+        self.assertIn("250 ms", self.window.report_text.get("1.0", tk.END))
+        self.assertEqual(self.window.report_text.cget("state"), "disabled")
+        self.window.change_report_status("investigating")
+        self.wait(lambda: REPORT in self.window.report_rows and not self.window.busy
+                  and self.window.report_rows[REPORT]["status"] == "investigating")
+        self.window.filter_reports("new")
+        self.wait(lambda: not self.window.busy)
+        self.assertEqual(self.window.report_rows, {})
+        self.assertEqual(self.window.report_text.get("1.0", tk.END).strip(), "")
+        self.window.filter_reports("investigating")
+        self.wait(lambda: REPORT in self.window.report_rows and not self.window.busy)
+        self.window.return_users()
+        self.wait(lambda: USER in self.window.users and not self.window.busy)
+        self.assertEqual(self.window.report_rows, {})
+        self.window.show_reports()
+        self.wait(lambda: REPORT in self.window.report_rows and not self.window.busy)
+        self.window.logout()
+        self.wait(lambda: not self.window.authenticated and not self.window.busy)
+        self.assertEqual(self.window.report_rows, {})
 
     def test_failed_logout_clears_dashboard(self):
         self.sign_in()

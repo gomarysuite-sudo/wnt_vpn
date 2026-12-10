@@ -276,3 +276,74 @@ class MasterApi:
         if row["id"] != user_id or row["enabled"] is not enabled:
             raise ApiError("Unverified account state; refresh inventory")
         return row
+
+
+    REPORT_STATES = ("new", "investigating", "resolved")
+
+    @classmethod
+    def _report(cls, data):
+        # Reconstruct only allowed fields. Never render arbitrary controller text.
+        if not isinstance(data, dict):
+            raise ApiError("Invalid diagnostic report")
+        row = {key: identifier(data.get(key)) for key in ("id", "user_id", "device_id")}
+        row["server_id"] = (None if data.get("server_id") is None
+                            else identifier(data["server_id"]))
+        enums = {
+            "status": cls.REPORT_STATES,
+            "platform": ("windows", "android", "linux", "macos", "ios"),
+            "network": ("wifi", "ethernet", "mobile", "unknown"),
+            "engine": ("amnezia", "sing-box", "xray"),
+            "protocol": ("amneziawg", "wireguard", "vless", "openvpn",
+                         "openvpn-cloak", "openvpn-shadowsocks", "ikev2"),
+        }
+        for key, allowed in enums.items():
+            if data.get(key) not in allowed:
+                raise ApiError("Invalid diagnostic classification")
+            row[key] = data[key]
+        for key in ("app_version", "engine_version"):
+            value = data.get(key)
+            if (not isinstance(value, str) or len(value) > 32
+                    or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,4}(?:[-+][A-Za-z0-9.-]{1,16})?", value)):
+                raise ApiError("Invalid diagnostic version")
+            row[key] = value
+        created = data.get("created_at")
+        if type(created) is not int or not 0 <= created <= 253402300799:
+            raise ApiError("Invalid diagnostic timestamp")
+        row["created_at"] = created
+        events = data.get("events")
+        if not isinstance(events, list) or not 1 <= len(events) <= 100:
+            raise ApiError("Invalid diagnostic events")
+        codes = tuple("WNT-%d" % n for n in range(1001, 1013))
+        row["events"] = []
+        for event in events:
+            if (not isinstance(event, dict) or event.get("code") not in codes
+                    or type(event.get("elapsed_ms")) is not int
+                    or not 0 <= event["elapsed_ms"] <= 3600000):
+                raise ApiError("Invalid diagnostic event")
+            row["events"].append({"code": event["code"], "elapsed_ms": event["elapsed_ms"]})
+        return row
+
+    def diagnostics(self, offset=0, status=None):
+        path = "/v1/admin/diagnostics" + self._page(offset)
+        if status is not None:
+            if status not in self.REPORT_STATES:
+                raise ApiError("Invalid diagnostic status")
+            path += "&status=" + status
+        data = self._request("GET", path)
+        if not isinstance(data, list) or len(data) > 50:
+            raise ApiError("Invalid diagnostic inventory")
+        rows = [self._report(row) for row in data]
+        if (len({row["id"] for row in rows}) != len(rows)
+                or status is not None and any(row["status"] != status for row in rows)):
+            raise ApiError("Inconsistent diagnostic inventory")
+        return rows, len(data) == 50
+
+    def set_report_status(self, report_id, status, *, confirmed=False):
+        if confirmed is not True or status not in self.REPORT_STATES:
+            raise ApiError("Explicit diagnostic status confirmation required")
+        report_id = identifier(report_id)
+        row = self._report(self._request("PATCH", "/v1/admin/diagnostics/" + report_id,
+                                        payload={"status": status}))
+        if row["id"] != report_id or row["status"] != status:
+            raise ApiError("Unverified diagnostic status; refresh inventory")
+        return row
