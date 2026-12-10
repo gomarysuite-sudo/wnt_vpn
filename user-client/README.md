@@ -91,3 +91,23 @@ DPAPI cannot defend against malware running as the same Windows user;
 Python does not guarantee erasure of immutable byte copies. Do not
 store production credentials or enable peer registration using this
 experimental vault. No server, tunnel or GUI changes are included.
+
+
+## Experimental two-step key enrollment
+
+PeerEnrollment separates explicit local key preparation from a second,
+explicitly confirmed registration of an already stored key. Both operations
+recheck account, authorized Windows device and compatible server. The
+local vault must round-trip the protected record and reproduce the public
+key. Registration never generates or replaces a key and sends only the
+recovered public key; the result remains pending_provisioning. A failed
+registration is not retried automatically.
+
+The configured controller origin has a stable scheme/host/effective-port
+identity, which must match a caller-approved identity. This is not a
+certificate pin or an installation identifier. The operator must trust
+the origin and secure the local vault directory and approved utility.
+Use the API serially. This coordinator is not exposed in the GUI or CLI;
+directory ACL provisioning, reviewed Windows binaries and a real
+end-to-end enrollment test remain deployment gates. Unit tests use
+mocked API, vault and key adapter. No tunnel is created.
