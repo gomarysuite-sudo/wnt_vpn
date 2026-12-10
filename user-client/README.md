@@ -111,3 +111,26 @@ Use the API serially. This coordinator is not exposed in the GUI or CLI;
 directory ACL provisioning, reviewed Windows binaries and a real
 end-to-end enrollment test remain deployment gates. Unit tests use
 mocked API, vault and key adapter. No tunnel is created.
+
+
+## Experimental private directory gate
+
+On Windows, `KeyVault.open_private(path, create=True)` creates a new
+directory under an existing operator-trusted parent using a protected
+native DACL. The owner must be the current Windows user; the only allowed
+access entries are that user and LocalSystem, with file/container
+inheritance. It refuses to modify or silently adopt an existing
+directory. To reopen a previously created vault, omit `create=True`.
+The private entry point verifies the directory again before inspecting
+records and writing or publishing ciphertext. Relative paths, remote
+UNC paths, reparse-point ancestors and unexpected ACLs are refused.
+
+Native Windows CI tests directory creation and verification, refusal of
+ordinary inherited ACLs, DPAPI round-trip and detection of a replacement
+directory. The previous constructor remains an experimental low-level
+test interface and does not provide this ACL gate. This is not a
+handle-based race-proof filesystem sandbox: a trusted, non-writable
+ancestor chain is still required, and record-level ACLs and concurrent
+path replacement have not been comprehensively verified. Real Windows
+engine installation/provenance, end-to-end enrollment, recovery and
+rotation remain open gates. No GUI exposure or tunnel operations.
