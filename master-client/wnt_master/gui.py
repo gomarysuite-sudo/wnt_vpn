@@ -514,6 +514,8 @@ class MasterWindow:
                 messagebox.showerror("WNT Master", error, parent=self.root)
             else:
                 self.status.set("Ready.")
+                # Restore entry state before completion callbacks clear forms.
+                self.update_controls()
                 done(value)
             self.update_controls()
         self.poll_id = self.root.after(60, self.poll)
