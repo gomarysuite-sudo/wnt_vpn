@@ -115,3 +115,14 @@ python -m wnt_control.agent_receipt_cli --receipt /secure/incoming/result.json
 
 This is **offline-only** and does not implement automatic mTLS agent contact
 or real tunnel revocation. No VPS keys or production secrets are bundled.
+
+
+## Administrator grant inventory
+
+GET /v1/admin/users/{user_id}/servers?limit=50&offset=0 returns the server
+catalog with an additional boolean granted field scoped to the requested
+regular account. Includes disabled servers so existing grants remain visible
+and can be removed. Requires administrator authorization and MFA enrollment,
+rejects nonexistent or administrator target accounts, and uses bounded
+pagination. Existing PUT/DELETE grant routes are unchanged. No schema
+migration or VPN-node change is required.
