@@ -11,6 +11,7 @@ USER = str(uuid4())
 DEVICE = str(uuid4())
 TOKEN = "a" * 43
 SERVER = str(uuid4())
+NEW_USER = str(uuid4())
 SERVER_FIELDS = {"name": "Lab", "region": "EU", "endpoint": "vpn.example.org",
                  "port": 51820, "protocol": "wireguard"}
 
@@ -36,7 +37,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/admin/servers?limit=50&offset=0":
             self.send_json(200, self.server.catalog)
         elif self.path == "/v1/admin/users?limit=50&offset=0":
-            self.send_json(200, [{"id": USER, "username": "demo", "role": "user", "enabled": True}])
+            self.send_json(200, self.server.accounts)
         elif self.path == f"/v1/admin/users/{USER}/devices?limit=50&offset=0":
             self.send_json(200, [{"id": DEVICE, "platform": "windows", "enabled": True}])
         else:
@@ -53,6 +54,11 @@ class Handler(BaseHTTPRequestHandler):
                                      "user": {"role": self.server.role, "enabled": True}})
         elif self.headers.get("Authorization") != "Bearer " + TOKEN:
             self.send_json(401, {})
+        elif self.path == "/v1/admin/users":
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            row = {"id": NEW_USER, "username": data["username"].lower(), "role": "user", "enabled": True}
+            self.server.accounts.append(row)
+            self.send_json(201, row)
         elif self.path == "/v1/admin/servers":
             fields = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             row = {**fields, "id": SERVER, "enabled": True}
@@ -89,6 +95,11 @@ class Handler(BaseHTTPRequestHandler):
         self.server.calls.append(("PATCH", self.path))
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
             self.send_json(401, {})
+        elif self.path == "/v1/admin/users/" + NEW_USER:
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            row = next(row for row in self.server.accounts if row["id"] == NEW_USER)
+            row["enabled"] = data["enabled"]
+            self.send_json(200, row)
         elif self.path == "/v1/admin/servers/" + SERVER and self.server.catalog:
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             self.server.catalog[0]["enabled"] = data["enabled"]
@@ -102,6 +113,7 @@ class MasterApiTests(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.calls = []
         self.server.catalog = []
+        self.server.accounts = [{"id": USER, "username": "demo", "role": "user", "enabled": True}]
         self.server.granted = False
         self.server.role = "admin"
         self.server.revocation = "pending_agent"
@@ -218,6 +230,29 @@ class MasterApiTests(unittest.TestCase):
         self.server.granted = "true"
         with self.assertRaises(ApiError):
             self.api.user_server_access(USER)
+
+    def test_account_creation_and_state(self):
+        self.login()
+        before = list(self.server.calls)
+        for username, password, confirmed in (
+            ("Alice", "a" * 12, False), ("../admin", "a" * 12, True),
+            ("Alice", "short", True),
+        ):
+            with self.assertRaises(ApiError):
+                self.api.create_user(username, password, confirmed=confirmed)
+        self.assertEqual(self.server.calls, before)
+        row = self.api.create_user("Alice", "development-only-password", confirmed=True)
+        self.assertEqual(row["username"], "alice")
+        self.assertEqual(row["id"], NEW_USER)
+        before = list(self.server.calls)
+        with self.assertRaises(ApiError):
+            self.api.set_user_enabled(NEW_USER, False)
+        with self.assertRaises(ApiError):
+            self.api.set_user_enabled("../admin", False, confirmed=True)
+        self.assertEqual(self.server.calls, before)
+        self.assertFalse(self.api.set_user_enabled(NEW_USER, False, confirmed=True)["enabled"])
+        self.assertTrue(self.api.set_user_enabled(NEW_USER, True, confirmed=True)["enabled"])
+        self.assertEqual(len(self.api.users()[0]), 2)
 
     def test_transport(self):
         for origin in (self.origin, "http://example.org", "https://user:pass@example.org",
