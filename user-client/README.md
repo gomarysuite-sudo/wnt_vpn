@@ -30,3 +30,18 @@ The interface permanently labels VPN as unavailable until a tunnel engine
 is integrated. No connection button, key storage, installer or Android
 client is included in this stage. GUI CI uses simulated API responses;
 the separate controller CI exercises real loopback HTTP.
+
+
+## Public peer registration contract
+
+The User API now supports explicitly confirmed WireGuard/AmneziaWG peer
+registration requests using canonical 32-byte public keys supplied by a
+future reviewed engine adapter. The caller must pass the public key only;
+never pass a private key, configuration, or arbitrary file. Base64
+validation alone cannot distinguish public and private X25519 bytes, so
+this method is not exposed as a paste-key GUI or CLI. The response is
+strictly verified and returned as pending_provisioning, not as a working
+VPN configuration. The controller still enforces account, device and
+server authorization. No automatic retry or local key generation is
+implemented here. Tests exercise authorized requests, idempotency,
+conflicts, denied servers and removal intent after grant revocation.

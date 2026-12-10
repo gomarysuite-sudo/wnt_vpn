@@ -1,4 +1,6 @@
 """Separate regular-user client. Catalog authorization is not VPN connectivity."""
+import base64
+import binascii
 import http.client
 import ipaddress
 import json
@@ -204,3 +206,32 @@ class UserApi:
         if not isinstance(data, dict) or data.get("platform") != platform:
             raise ApiError("Unverified enrollment; refresh device list")
         return {"id": identifier(data.get("id")), "platform": platform}
+
+
+    def request_peer_registration(self, device_id, server_id, public_key, *, confirmed=False):
+        """Submit only a public key supplied by a reviewed engine, never its private key.
+
+        A returned add intent is not a provisioned peer or an active tunnel.
+        No generation, key import from arbitrary files, or automatic retry.
+        """
+        if confirmed is not True:
+            raise ApiError("Explicit peer registration confirmation required")
+        device_id, server_id = identifier(device_id), identifier(server_id)
+        if not isinstance(public_key, str) or len(public_key) != 44:
+            raise ApiError("Invalid public peer key")
+        try:
+            raw = base64.b64decode(public_key, validate=True)
+        except (ValueError, binascii.Error):
+            raise ApiError("Invalid public peer key") from None
+        if (len(raw) != 32 or not any(raw)
+                or base64.b64encode(raw).decode("ascii") != public_key):
+            raise ApiError("Invalid public peer key")
+        path = "/v1/devices/" + device_id + "/peers/" + server_id
+        row = self._request("POST", path, payload={"public_key": public_key}, expected=202)
+        if (not isinstance(row, dict) or row.get("device_id") != device_id
+                or row.get("server_id") != server_id or row.get("public_key") != public_key
+                or row.get("desired_action") != "add" or row.get("applied") is not False
+                or type(row.get("revision")) is not int or row["revision"] != 1):
+            raise ApiError("Unverified peer registration; administrator review required")
+        return {"id": identifier(row.get("id")), "device_id": device_id,
+                "server_id": server_id, "revision": 1, "state": "pending_provisioning"}
