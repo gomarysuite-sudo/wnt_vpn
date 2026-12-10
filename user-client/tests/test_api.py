@@ -1,3 +1,4 @@
+import base64
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -49,6 +50,53 @@ class UserClientTests(unittest.TestCase):
             with self.assertRaises(ApiError):
                 self.api.register_device("windows")
             request.assert_not_called()
+
+
+    def test_confirmed_peer_registration_only_sends_public_key(self):
+        device, server, intent = (str(uuid4()) for _ in range(3))
+        key = base64.b64encode(bytes(range(1, 33))).decode("ascii")
+        response = {"id": intent, "device_id": device, "server_id": server,
+                    "public_key": key, "desired_action": "add",
+                    "revision": 1, "applied": False}
+        with patch.object(self.api, "_request", return_value=response) as request:
+            self.assertEqual(self.api.request_peer_registration(
+                device, server, key, confirmed=True),
+                {"id": intent, "device_id": device, "server_id": server,
+                 "revision": 1, "state": "pending_provisioning"})
+            request.assert_called_once_with("POST", f"/v1/devices/{device}/peers/{server}",
+                                            payload={"public_key": key}, expected=202)
+
+    def test_peer_registration_rejects_bad_input_without_network(self):
+        device, server = str(uuid4()), str(uuid4())
+        key = base64.b64encode(bytes(range(1, 33))).decode("ascii")
+        with patch.object(self.api, "_request") as request:
+            for d, s, k, confirmed in (
+                (device, server, key, False), (device, server, key, 1),
+                ("../devices", server, key, True),
+                (device, "wrong-server", key, True),
+                (device, server, "not a key", True),
+                (device, server, base64.b64encode(bytes(32)).decode(), True),
+                (device, server, key[:-1] + "A", True),
+            ):
+                with self.subTest(d=d, s=s, confirmed=confirmed):
+                    with self.assertRaises(ApiError):
+                        self.api.request_peer_registration(d, s, k, confirmed=confirmed)
+            request.assert_not_called()
+
+    def test_peer_registration_rejects_unverified_response(self):
+        device, server = str(uuid4()), str(uuid4())
+        key = base64.b64encode(bytes(range(1, 33))).decode("ascii")
+        response = {"id": str(uuid4()), "device_id": device, "server_id": server,
+                    "public_key": key, "desired_action": "add",
+                    "revision": 1, "applied": False}
+        for change in ({"applied": True}, {"applied": 0}, {"revision": True},
+                       {"revision": 2}, {"desired_action": "remove"},
+                       {"device_id": str(uuid4())}, {"server_id": str(uuid4())},
+                       {"public_key": "wrong"}, {"id": "invalid"}):
+            with self.subTest(change=change):
+                with patch.object(self.api, "_request", return_value={**response, **change}):
+                    with self.assertRaises(ApiError):
+                        self.api.request_peer_registration(device, server, key, confirmed=True)
 
 
 if __name__ == "__main__":
