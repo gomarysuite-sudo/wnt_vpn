@@ -95,9 +95,13 @@ class WireGuardKeyAdapter:
             raise KeyAdapterError("Key utility failed")
         return _canonical_key(result.stdout)
 
-    def generate(self):
-        private = self._call("genkey")
+    def restore(self, private_key):
+        """Re-derive public material locally for a recovered key."""
+        private = _canonical_key(private_key)
         public = self._call("pubkey", private + b"\n")
         if hmac.compare_digest(private, public):
             raise KeyAdapterError("Invalid derived public key")
         return EphemeralKeyPair(private, public)
+
+    def generate(self):
+        return self.restore(self._call("genkey"))
