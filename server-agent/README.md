@@ -405,3 +405,29 @@ sets, real packet traffic, awg-quick or production restart orchestration.
 Upstream references:
 - https://github.com/amnezia-vpn/amneziawg-linux-kernel-module
 - https://github.com/amnezia-vpn/amneziawg-tools
+
+
+## WireGuard packet traffic and signed revocation lab
+
+A dedicated CI step runs a second opt-in real kernel test in an empty
+network namespace. It creates a second anonymous namespace pinned by a
+child process, connects the two with a private veth pair, and configures
+two WireGuard interfaces with freshly generated disposable keys and
+documentation-range IPv4 addresses. Neither namespace has an Internet
+uplink or default route.
+
+The test requires successful ICMP traffic in both directions, nonzero
+handshake timestamps and transfer counters. It then verifies and applies
+a signed removal via the real agent, checks that the peer is absent,
+confirms the underlying link remains reachable, and requires tunnel
+traffic to fail in both directions while the tunnel routes remain.
+
+On a disposable Linux host with the dependencies and kernel support:
+
+    python_bin="$(command -v python)"
+    sudo -n unshare --net -- env WNT_TRAFFIC_LAB=1 "$python_bin" -m pytest -q -p no:cacheprovider tests/test_wireguard_traffic_lab.py
+
+Run from server-agent. This tests live IPv4 traffic and revocation on
+Linux only. It does not test Windows, Android, DNS, IPv6 leakage,
+production Kill Switch, persistent configuration reloads or external
+connectivity. No production host, route, key or service is used.
