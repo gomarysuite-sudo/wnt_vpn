@@ -11,6 +11,12 @@ USER = str(uuid4())
 DEVICE = str(uuid4())
 TOKEN = "a" * 43
 SERVER = str(uuid4())
+REPORT = str(uuid4())
+REPORT_FIELDS = {"id": REPORT, "user_id": USER, "device_id": DEVICE, "server_id": None,
+                 "app_version": "1.2.3", "engine_version": "2.0", "engine": "amnezia",
+                 "network": "wifi", "platform": "windows", "protocol": "wireguard",
+                 "created_at": 1760000000, "status": "new",
+                 "events": [{"code": "WNT-1001", "elapsed_ms": 250}]}
 NEW_USER = str(uuid4())
 SERVER_FIELDS = {"name": "Lab", "region": "EU", "endpoint": "vpn.example.org",
                  "port": 51820, "protocol": "wireguard"}
@@ -32,6 +38,9 @@ class Handler(BaseHTTPRequestHandler):
         self.server.calls.append(("GET", self.path))
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
             self.send_json(401, {})
+        elif self.path.startswith("/v1/admin/diagnostics?limit=50&offset=0"):
+            self.send_json(200, [row for row in self.server.reports
+                                 if "&status=" not in self.path or self.path.endswith("&status=" + row["status"])])
         elif self.path == f"/v1/admin/users/{USER}/servers?limit=50&offset=0":
             self.send_json(200, [{**row, "granted": self.server.granted} for row in self.server.catalog])
         elif self.path == "/v1/admin/servers?limit=50&offset=0":
@@ -95,6 +104,10 @@ class Handler(BaseHTTPRequestHandler):
         self.server.calls.append(("PATCH", self.path))
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
             self.send_json(401, {})
+        elif self.path == "/v1/admin/diagnostics/" + REPORT:
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.server.reports[0]["status"] = data["status"]
+            self.send_json(200, self.server.reports[0])
         elif self.path == "/v1/admin/users/" + NEW_USER:
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             row = next(row for row in self.server.accounts if row["id"] == NEW_USER)
@@ -113,6 +126,7 @@ class MasterApiTests(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.calls = []
         self.server.catalog = []
+        self.server.reports = [dict(REPORT_FIELDS)]
         self.server.accounts = [{"id": USER, "username": "demo", "role": "user", "enabled": True}]
         self.server.granted = False
         self.server.role = "admin"
@@ -253,6 +267,39 @@ class MasterApiTests(unittest.TestCase):
         self.assertFalse(self.api.set_user_enabled(NEW_USER, False, confirmed=True)["enabled"])
         self.assertTrue(self.api.set_user_enabled(NEW_USER, True, confirmed=True)["enabled"])
         self.assertEqual(len(self.api.users()[0]), 2)
+
+    def test_diagnostics_status_workflow(self):
+        self.login()
+        self.assertEqual(self.api.diagnostics(), ([REPORT_FIELDS], False))
+        self.assertEqual(self.api.diagnostics(status="resolved"), ([], False))
+        before = list(self.server.calls)
+        with self.assertRaises(ApiError):
+            self.api.set_report_status(REPORT, "resolved")
+        with self.assertRaises(ApiError):
+            self.api.set_report_status("../users", "resolved", confirmed=True)
+        with self.assertRaises(ApiError):
+            self.api.diagnostics(status="new&limit=100")
+        self.assertEqual(before, self.server.calls)
+        row = self.api.set_report_status(REPORT, "investigating", confirmed=True)
+        self.assertEqual(row["status"], "investigating")
+        self.assertEqual(self.api.diagnostics(status="investigating")[0], [row])
+        self.assertEqual(self.api.diagnostics(status="new"), ([], False))
+
+    def test_diagnostics_reconstructs_allowlisted_data(self):
+        self.login()
+        self.server.reports[0] = {**REPORT_FIELDS, "raw_config": "not for display",
+                                  "events": [{"code": "WNT-1001", "elapsed_ms": 250,
+                                              "raw": "not for display"}]}
+        self.assertEqual(self.api.diagnostics()[0], [REPORT_FIELDS])
+        for bad in ({"events": [{"code": "arbitrary text", "elapsed_ms": 0}]},
+                    {"events": [{"code": "WNT-1001", "elapsed_ms": True}]},
+                    {"created_at": -1}, {"status": "unknown"}, {"app_version": "raw log"}):
+            self.server.reports[0] = {**REPORT_FIELDS, **bad}
+            with self.assertRaises(ApiError):
+                self.api.diagnostics()
+        self.server.reports = [REPORT_FIELDS, REPORT_FIELDS]
+        with self.assertRaises(ApiError):
+            self.api.diagnostics()
 
     def test_transport(self):
         for origin in (self.origin, "http://example.org", "https://user:pass@example.org",
