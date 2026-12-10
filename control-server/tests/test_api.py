@@ -630,7 +630,24 @@ def test_separate_user_client_against_controller(local_controller, monkeypatch):
             user.register_device("windows")
         device = user.register_device("windows", confirmed=True)
         assert user.devices() == ([{**device, "enabled": True}], False)
+        key = _test_public_key(11)
+        with pytest.raises(ApiError, match="404"):
+            user.request_peer_registration(device["id"], denied["id"], key, confirmed=True)
+        registration = user.request_peer_registration(
+            device["id"], allowed["id"], key, confirmed=True)
+        assert registration["state"] == "pending_provisioning"
+        assert registration["device_id"] == device["id"]
+        assert registration["server_id"] == allowed["id"]
+        assert user.request_peer_registration(
+            device["id"], allowed["id"], key, confirmed=True) == registration
+        with pytest.raises(ApiError, match="409"):
+            user.request_peer_registration(device["id"], allowed["id"],
+                                           _test_public_key(12), confirmed=True)
         master.set_user_server_access(account["id"], allowed["id"], False, confirmed=True)
+        assert master.revocations()[0][0]["intent_id"] == registration["id"]
+        assert master.revocations()[0][0]["status"] == "pending_agent"
+        with pytest.raises(ApiError, match="404"):
+            user.request_peer_registration(device["id"], allowed["id"], key, confirmed=True)
         assert user.servers() == ([], False)
         master.set_user_enabled(account["id"], False, confirmed=True)
         with pytest.raises(ApiError):
