@@ -597,3 +597,46 @@ def test_master_real_controller_workflow(local_controller, monkeypatch, tmp_path
         master.logout()
     with pytest.raises(ApiError, match="login required"):
         master.users()
+
+
+def test_separate_user_client_against_controller(local_controller, monkeypatch):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.syspath_prepend(str(root / "master-client"))
+    monkeypatch.syspath_prepend(str(root / "user-client"))
+    from wnt_master.api import MasterApi
+    from wnt_user.api import UserApi, ApiError
+
+    origin, app, _ = local_controller
+    master = MasterApi(origin, allow_local_http=True)
+    master.login("master", PASSWORD,
+                 pyotp.TOTP(app.state.test_totp_secret).at(app.state.test_epoch))
+    app.state.test_epoch += 30
+    user = UserApi(origin, allow_local_http=True)
+    try:
+        account = master.create_user("Alice", PASSWORD, confirmed=True)
+        other = master.create_user("Bob", PASSWORD, confirmed=True)
+        allowed = master.create_server("Allowed", "DE", "192.0.2.11", 51820,
+                                       "wireguard", confirmed=True)
+        denied = master.create_server("Other", "DE", "192.0.2.12", 51820,
+                                      "wireguard", confirmed=True)
+        master.set_user_server_access(account["id"], allowed["id"], True, confirmed=True)
+        master.set_user_server_access(other["id"], denied["id"], True, confirmed=True)
+        assert user.login("Alice", PASSWORD) == {"id": account["id"], "username": "alice"}
+        assert user.servers() == ([allowed], False)
+        assert user.devices() == ([], False)
+        with pytest.raises(ApiError):
+            user.register_device("windows")
+        device = user.register_device("windows", confirmed=True)
+        assert user.devices() == ([{**device, "enabled": True}], False)
+        master.set_user_server_access(account["id"], allowed["id"], False, confirmed=True)
+        assert user.servers() == ([], False)
+        master.set_user_enabled(account["id"], False, confirmed=True)
+        with pytest.raises(ApiError):
+            user.servers()
+        with pytest.raises(ApiError, match="login required"):
+            user.devices()
+    finally:
+        user.logout()
+        master.logout()

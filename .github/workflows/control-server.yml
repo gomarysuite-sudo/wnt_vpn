@@ -18,12 +18,14 @@ on:
     paths:
       - 'control-server/**'
       - 'master-client/**'
+      - 'user-client/**'
       - 'server-agent/**'
       - '.github/workflows/control-server.yml'
   pull_request:
     paths:
       - 'control-server/**'
       - 'master-client/**'
+      - 'user-client/**'
       - 'server-agent/**'
       - '.github/workflows/control-server.yml'
 permissions:
