@@ -607,6 +607,7 @@ def test_separate_user_client_against_controller(local_controller, monkeypatch):
     monkeypatch.syspath_prepend(str(root / "user-client"))
     from wnt_master.api import MasterApi
     from wnt_user.api import UserApi, ApiError
+    from wnt_user.diagnostics import prepare_preview, submit_preview
 
     origin, app, _ = local_controller
     master = MasterApi(origin, allow_local_http=True)
@@ -630,6 +631,29 @@ def test_separate_user_client_against_controller(local_controller, monkeypatch):
             user.register_device("windows")
         device = user.register_device("windows", confirmed=True)
         assert user.devices() == ([{**device, "enabled": True}], False)
+        diagnostic = {"device_id": device["id"], "server_id": allowed["id"],
+                      "app_version": "1.0", "engine_version": "1.2",
+                      "engine": "amnezia", "protocol": "wireguard",
+                      "network": "unknown", "events": [{"code": "WNT-1001",
+                                                        "elapsed_ms": 100}]}
+        preview = prepare_preview(user, diagnostic)
+        assert master.diagnostics() == ([], False)
+        with pytest.raises(ApiError):
+            submit_preview(user, preview, reviewed_sha256=preview.sha256,
+                           confirmed=True)
+        assert master.diagnostics() == ([], False)
+        report = submit_preview(user, preview, reviewed_sha256=preview.sha256,
+                                confirmed=True, allow_direct_transport=True)
+        rows, more = master.diagnostics()
+        assert not more and len(rows) == 1
+        assert rows[0]["id"] == report["id"]
+        assert rows[0]["user_id"] == account["id"]
+        assert rows[0]["events"] == diagnostic["events"]
+        denied_preview = prepare_preview(user, {**diagnostic, "server_id": denied["id"]})
+        with pytest.raises(ApiError, match="404"):
+            submit_preview(user, denied_preview, reviewed_sha256=denied_preview.sha256,
+                           confirmed=True, allow_direct_transport=True)
+        assert len(master.diagnostics()[0]) == 1
         key = _test_public_key(11)
         with pytest.raises(ApiError, match="404"):
             user.request_peer_registration(device["id"], denied["id"], key, confirmed=True)

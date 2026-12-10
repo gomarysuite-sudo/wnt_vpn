@@ -134,3 +134,29 @@ ancestor chain is still required, and record-level ACLs and concurrent
 path replacement have not been comprehensively verified. Real Windows
 engine installation/provenance, end-to-end enrollment, recovery and
 rotation remain open gates. No GUI exposure or tunnel operations.
+
+
+## User diagnostic preview and consent
+
+The experimental diagnostics module accepts only structured, allowlisted
+events from a trusted engine adapter. It validates UUIDs, bounded version
+strings, platform-independent network/engine/protocol classifications and
+WNT error codes with elapsed times. Unknown fields, free-text logs and
+invalid event counts are rejected. No raw keys, configurations, URLs,
+tokens, browsing history or arbitrary logs are collected.
+
+Preparation verifies the account and configured controller origin, then
+creates an immutable JSON preview and its SHA-256 digest. A separate
+submission requires explicit consent, approval of the preview digest and
+approval of possible direct (outside-tunnel) controller transport. It
+rechecks the identity and validates the payload before sending. The
+controller still enforces device ownership and server access. The digest
+is a snapshot consistency check, not an authorization credential.
+Requests are not automatically retried after failure.
+
+This is a callable development module, not yet a graphical consent flow,
+persistent queue or diagnostic collector. The client does not yet detect
+tunnel failures or determine actual routing. Tests use synthetic events,
+including a real disposable controller round-trip into Master reports.
+No production report is sent. A future adapter must derive version fields
+from trusted build metadata rather than accept arbitrary user text.
