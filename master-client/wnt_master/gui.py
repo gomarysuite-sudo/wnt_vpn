@@ -23,6 +23,10 @@ class MasterWindow:
         self.closing = False
         self.authenticated = False
         self.view = "login"
+        self.access_user = None
+        self.access_rows = {}
+        self.access_offset = 0
+        self.access_more = False
         self.server_rows = {}
         self.server_offset = 0
         self.servers_more = False
@@ -62,7 +66,7 @@ class MasterWindow:
         self.body = ttk.Frame(root, padding=24)
         self.body.pack(fill="both", expand=True)
         self.show_login()
-        root.after(60, self.poll)
+        self.poll_id = root.after(60, self.poll)
 
     def clear_body(self):
         for widget in self.body.winfo_children():
@@ -71,6 +75,10 @@ class MasterWindow:
     def show_login(self):
         self.authenticated = False
         self.view = "login"
+        self.access_user = None
+        self.access_rows.clear()
+        self.access_offset = 0
+        self.access_more = False
         self.server_rows.clear()
         self.server_offset = 0
         self.servers_more = False
@@ -138,6 +146,8 @@ class MasterWindow:
         device_nav.pack(fill="x")
         self.u_prev = self.add_button(user_nav, "Previous", lambda: self.change_users(-50))
         self.u_next = self.add_button(user_nav, "Next", lambda: self.change_users(50))
+        self.access_button = self.add_button(left, "Server access", self.show_access,
+                                             style="Accent.TButton")
         self.d_prev = self.add_button(device_nav, "Previous", lambda: self.change_devices(-50))
         self.d_next = self.add_button(device_nav, "Next", lambda: self.change_devices(50))
         self.revoke_button = self.add_button(right, "Revoke selected device",
@@ -146,6 +156,86 @@ class MasterWindow:
                   foreground=MUTED, wraplength=650).pack(anchor="w", pady=4)
         self.update_controls()
 
+
+    def show_access(self):
+        if self.busy or self.closing or self.view != "users":
+            return
+        selected = self.user_tree.selection()
+        row = self.users.get(selected[0]) if selected else None
+        if row is None:
+            return
+        self.access_user = dict(row)
+        self.access_offset = 0
+        self.view = "access"
+        self.clear_body()
+        self.controls = []
+        bar = ttk.Frame(self.body)
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Server access", font=("Segoe UI", 15, "bold")).pack(side="left")
+        self.add_button(bar, "Sign out", self.logout, side="right")
+        self.add_button(bar, "Users", self.return_users, side="right")
+        self.add_button(bar, "Refresh", self.refresh_access, side="right")
+        ttk.Label(self.body, text="Account: " + row["username"] + " / " + row["id"],
+                  wraplength=680).pack(anchor="w", pady=6)
+        panel = ttk.Frame(self.body)
+        panel.pack(fill="both", expand=True, pady=8)
+        self.access_tree = self.tree(panel, ("name", "region", "protocol", "catalog", "grant"),
+                                     ("Server", "Region", "Protocol", "Catalog", "Grant"))
+        for col, width in (("name", 160), ("region", 90), ("protocol", 125),
+                           ("catalog", 90), ("grant", 100)):
+            self.access_tree.column(col, width=width)
+        self.access_tree.bind("<<TreeviewSelect>>", lambda _: self.update_controls())
+        nav = ttk.Frame(self.body)
+        nav.pack(fill="x")
+        self.a_prev = self.add_button(nav, "Previous", lambda: self.change_access(-50))
+        self.a_next = self.add_button(nav, "Next", lambda: self.change_access(50))
+        self.a_toggle = self.add_button(nav, "Grant / revoke selected", self.toggle_access,
+                                        style="Accent.TButton")
+        ttk.Label(self.body,
+                  text="Grants control catalog authorization. They do not prove an active VPN connection or immediate tunnel revocation.",
+                  foreground=MUTED, wraplength=680).pack(anchor="w", pady=6)
+        self.refresh_access()
+
+    def refresh_access(self):
+        if self.busy or self.closing or self.view != "access" or self.access_user is None:
+            return
+        self.clear_inventory()
+        user, offset = self.access_user["id"], self.access_offset
+        self.submit(lambda: self.api.user_server_access(user, offset), self.display_access)
+
+    def display_access(self, result):
+        rows, self.access_more = result
+        for row in rows:
+            self.access_rows[row["id"]] = row
+            self.access_tree.insert("", "end", iid=row["id"], values=(
+                row["name"], row["region"], row["protocol"],
+                "Enabled" if row["enabled"] else "Disabled",
+                "Granted" if row["granted"] else "Not granted"))
+
+    def change_access(self, delta):
+        if self.busy or self.closing or self.view != "access":
+            return
+        self.access_offset = max(0, self.access_offset + delta)
+        self.refresh_access()
+
+    def toggle_access(self):
+        if self.busy or self.closing or self.view != "access" or self.access_user is None:
+            return
+        selected = self.access_tree.selection()
+        row = self.access_rows.get(selected[0]) if selected else None
+        if row is None:
+            return
+        user, server, granted = self.access_user["id"], row["id"], not row["granted"]
+        warning = ("Granting access does not provision keys or restore removed peers."
+                   if granted else "Revoking access queues peer removal; tunnel termination is not confirmed.")
+        if not messagebox.askyesno("Confirm access change",
+                                   ("Grant" if granted else "Revoke") + " catalog access?\nUser: " +
+                                   self.access_user["username"] + " / " + user +
+                                   "\nServer: " + row["name"] + " / " + server + "\n" + warning,
+                                   parent=self.root):
+            return
+        self.submit(lambda: self.api.set_user_server_access(user, server, granted, confirmed=True),
+                    lambda _: self.refresh_access())
 
     def show_servers(self):
         if self.busy or self.closing:
@@ -199,6 +289,9 @@ class MasterWindow:
     def return_users(self):
         if self.busy or self.closing:
             return
+        self.access_user = None
+        self.access_rows.clear()
+        self.access_more = False
         self.show_dashboard()
         self.refresh_users()
 
@@ -285,7 +378,15 @@ class MasterWindow:
     def update_controls(self):
         for widget in self.controls:
             widget.state(["disabled"] if self.busy or self.closing else ["!disabled"])
-        if self.authenticated and self.view == "servers":
+        if self.authenticated and self.view == "access":
+            selected = self.access_tree.selection()
+            row = self.access_rows.get(selected[0]) if selected else None
+            for button, allowed in ((self.a_prev, self.access_offset > 0),
+                                    (self.a_next, self.access_more),
+                                    (self.a_toggle, row is not None)):
+                if not allowed or self.busy or self.closing:
+                    button.state(["disabled"])
+        elif self.authenticated and self.view == "servers":
             selected = self.server_tree.selection()
             row = self.server_rows.get(selected[0]) if selected else None
             for button, allowed in ((self.s_prev, self.server_offset > 0),
@@ -296,7 +397,10 @@ class MasterWindow:
         elif self.authenticated and self.view == "users":
             selected = self.device_tree.selection()
             valid = bool(selected and self.devices.get(selected[0], {}).get("enabled"))
-            for button, allowed in ((self.u_prev, self.user_offset > 0),
+            user_selection = self.user_tree.selection()
+            selected_user = bool(user_selection and user_selection[0] in self.users)
+            for button, allowed in ((self.access_button, selected_user),
+                                    (self.u_prev, self.user_offset > 0),
                                     (self.u_next, self.users_more),
                                     (self.d_prev, self.user_id is not None and self.device_offset > 0),
                                     (self.d_next, self.devices_more),
@@ -319,9 +423,11 @@ class MasterWindow:
             except Exception:
                 self.results.put((done, None, "Unexpected client error; refresh before retrying."))
 
-        threading.Thread(target=run, daemon=True).start()
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
 
     def poll(self):
+        self.poll_id = None
         if self.closing and not self.busy:
             return  # Only wait_close consumes the final logout result.
         try:
@@ -329,6 +435,8 @@ class MasterWindow:
         except queue.Empty:
             pass
         else:
+            self.worker.join()
+            self.worker = None
             self.busy = False
             if self.closing:
                 self.finish_close()
@@ -346,7 +454,7 @@ class MasterWindow:
                 self.status.set("Ready.")
                 done(value)
             self.update_controls()
-        self.root.after(60, self.poll)
+        self.poll_id = self.root.after(60, self.poll)
 
     @staticmethod
     def empty_tree(tree):
@@ -358,6 +466,11 @@ class MasterWindow:
         self.empty_tree(self.device_tree)
 
     def clear_inventory(self):
+        if self.view == "access":
+            self.access_rows.clear()
+            self.access_more = False
+            self.empty_tree(self.access_tree)
+            return
         if self.view == "servers":
             self.server_rows.clear()
             self.servers_more = False
@@ -473,6 +586,9 @@ class MasterWindow:
             self.finish_close()
 
     def finish_close(self):
+        if self.poll_id is not None:
+            self.root.after_cancel(self.poll_id)
+            self.poll_id = None
         # No concurrent logout while an API mutation is in progress.
         def logout_worker():
             try:
@@ -482,16 +598,20 @@ class MasterWindow:
             finally:
                 self.results.put((None, None, None))
 
-        threading.Thread(target=logout_worker, daemon=True).start()
+        self.worker = threading.Thread(target=logout_worker, daemon=True)
+        self.worker.start()
         self.status.set("Closing session...")
-        self.root.after(60, self.wait_close)
+        self.close_id = self.root.after(60, self.wait_close)
 
     def wait_close(self):
+        self.close_id = None
         try:
             self.results.get_nowait()
         except queue.Empty:
-            self.root.after(60, self.wait_close)
+            self.close_id = self.root.after(60, self.wait_close)
         else:
+            self.worker.join()
+            self.worker = None
             self.root.destroy()
 
 

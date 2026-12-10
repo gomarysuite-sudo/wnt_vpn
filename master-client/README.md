@@ -70,3 +70,14 @@ an operation; registration is not automatically retried.
 
 API contract tests and graphical smoke tests use local test fixtures.
 A real controller and VPN node end-to-end test remains a separate gate.
+
+
+## Per-user server access
+
+In Users, select a regular account and open Server access. The paginated
+table distinguishes server catalog enabled state from the selected account's
+grant. Grant/revoke requires confirmation naming both UUIDs and refreshes
+the inventory after the controller acknowledgment. Failed requests clear the
+visible rows; refresh before retrying. Grants are authorization records, not
+evidence of provisioned keys, active tunnels or completed VPN revocation.
+This feature requires the matching updated Control Server API.

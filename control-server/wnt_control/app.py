@@ -216,6 +216,25 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
         s.commit()
         return public_server(server)
 
+    @app.get("/v1/admin/users/{user_id}/servers")
+    def list_user_server_access(
+        user_id: UUID,
+        limit: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+        actor: User = Depends(admin),
+        s: Session = Depends(session),
+    ):
+        target = s.get(User, str(user_id))
+        if not target or target.role != "user":
+            raise HTTPException(404, "User not found")
+        # Scope the outer join to this account, including ungranted and
+        # disabled servers. Catalog authorization is not tunnel state.
+        q = select(Server, Grant.user_id).outerjoin(
+            Grant, (Grant.server_id == Server.id) & (Grant.user_id == target.id)
+        ).order_by(Server.id).offset(offset).limit(limit)
+        return [{**public_server(server), "granted": grant_user is not None}
+                for server, grant_user in s.execute(q)]
+
     @app.put("/v1/admin/users/{user_id}/servers/{server_id}", status_code=204)
     def grant_server(user_id: UUID, server_id: UUID, actor: User = Depends(admin), s: Session = Depends(session)):
         u, v = str(user_id), str(server_id)
