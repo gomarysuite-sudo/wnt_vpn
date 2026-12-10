@@ -110,3 +110,13 @@ This screen does not collect or upload diagnostics, export them to files,
 or perform remote commands. Report generation and explicit preview/consent
 remain User-client integration tasks. Real controller and node tests are
 still required before a release.
+
+
+## Peer removal monitor
+
+Revocations lists current removal intents from the controller, with
+device/server identifiers, revision, and either pending agent or live
+absence observed. Observation details show the user, intent, result and
+UTC observation/import times. Refresh fetches a new page. This is a
+read-only view, not a live health probe, and no public key or raw receipt
+is displayed. An imported observation is historical evidence only.
