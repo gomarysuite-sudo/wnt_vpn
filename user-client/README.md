@@ -13,3 +13,20 @@ The catalog represents authorized enabled servers, not connectivity or provision
 VPN credentials. The console is a development tool, not a tunnel client; Android,
 local key management, VPN engine integration, diagnostics and installer remain
 future stages.
+
+
+## Desktop development interface
+
+From user-client run:
+
+    python -m wnt_user.gui --origin https://controller.example.org
+
+The Tk desktop displays only authorized server and device records, with
+pagination, explicit Windows device enrollment and sign-out. It uses a
+serialized worker for API calls, clears the password input before sending
+login, and discards displayed inventory after a failed request. Linux
+graphical testing is supported but Windows enrollment is disabled there.
+The interface permanently labels VPN as unavailable until a tunnel engine
+is integrated. No connection button, key storage, installer or Android
+client is included in this stage. GUI CI uses simulated API responses;
+the separate controller CI exercises real loopback HTTP.
