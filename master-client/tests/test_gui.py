@@ -19,6 +19,7 @@ class FakeApi:
         self.fail_logout = False
         self.calls = []
         self.catalog = []
+        self.granted = False
 
     def login(self, username, password, code):
         self.calls.append(("login", username))
@@ -54,6 +55,16 @@ class FakeApi:
             raise ApiError("Invalid change")
         self.catalog[0]["enabled"] = enabled
         return dict(self.catalog[0])
+
+    def user_server_access(self, user_id, offset):
+        if user_id != USER:
+            raise ApiError("Wrong user")
+        return [{**row, "granted": self.granted} for row in self.catalog], False
+
+    def set_user_server_access(self, user_id, server_id, granted, *, confirmed=False):
+        if (user_id, server_id, confirmed) != (USER, SERVER, True):
+            raise ApiError("Invalid grant target")
+        self.granted = granted
 
     def logout(self):
         self.logouts += 1
@@ -134,6 +145,40 @@ class GuiTests(unittest.TestCase):
         self.window.logout()
         self.wait(lambda: not self.window.authenticated and not self.window.busy)
         self.assertEqual(self.window.server_rows, {})
+
+    def test_user_server_access_grant_revoke_and_navigation(self):
+        self.api.catalog = [{"id": SERVER, "name": "Lab", "region": "EU",
+                             "endpoint": "vpn.example.org", "port": 51820,
+                             "protocol": "wireguard", "enabled": True}]
+        self.sign_in()
+        self.window.user_tree.selection_set(USER)
+        self.wait(lambda: DEVICE in self.window.devices and not self.window.busy)
+        self.window.show_access()
+        self.wait(lambda: SERVER in self.window.access_rows and not self.window.busy)
+        self.assertEqual(self.window.access_user["id"], USER)
+        self.assertFalse(self.window.access_rows[SERVER]["granted"])
+        self.window.access_tree.selection_set(SERVER)
+        self.window.toggle_access()
+        self.wait(lambda: SERVER in self.window.access_rows and not self.window.busy
+                  and self.window.access_rows[SERVER]["granted"])
+        self.assertTrue(self.api.granted)
+        self.window.access_tree.selection_set(SERVER)
+        self.window.toggle_access()
+        self.wait(lambda: SERVER in self.window.access_rows and not self.window.busy
+                  and not self.window.access_rows[SERVER]["granted"])
+        self.assertFalse(self.api.granted)
+        self.window.return_users()
+        self.wait(lambda: self.window.view == "users" and USER in self.window.users
+                  and not self.window.busy)
+        self.assertIsNone(self.window.access_user)
+        self.window.user_tree.selection_set(USER)
+        self.wait(lambda: DEVICE in self.window.devices and not self.window.busy)
+        self.window.show_access()
+        self.wait(lambda: SERVER in self.window.access_rows and not self.window.busy)
+        self.window.logout()
+        self.wait(lambda: not self.window.authenticated and not self.window.busy)
+        self.assertEqual(self.window.access_rows, {})
+        self.assertIsNone(self.window.access_user)
 
     def test_failed_logout_clears_dashboard(self):
         self.sign_in()
