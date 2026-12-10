@@ -1,5 +1,6 @@
 """Development desktop client. All API work is serialized off the UI thread."""
 import argparse
+from datetime import datetime, timezone
 import queue
 import re
 import threading
@@ -24,6 +25,10 @@ class MasterWindow:
         self.closing = False
         self.authenticated = False
         self.view = "login"
+        self.report_rows = {}
+        self.report_offset = 0
+        self.reports_more = False
+        self.report_filter = None
         self.access_user = None
         self.access_rows = {}
         self.access_offset = 0
@@ -76,6 +81,10 @@ class MasterWindow:
     def show_login(self):
         self.authenticated = False
         self.view = "login"
+        self.report_rows.clear()
+        self.report_offset = 0
+        self.reports_more = False
+        self.report_filter = None
         self.access_user = None
         self.access_rows.clear()
         self.access_offset = 0
@@ -128,6 +137,7 @@ class MasterWindow:
         self.add_button(toolbar, "Sign out", self.logout, side="right")
         self.add_button(toolbar, "Refresh", self.refresh_users, side="right")
         self.add_button(toolbar, "Servers", self.show_servers, side="right")
+        self.add_button(toolbar, "Reports", self.show_reports, side="right")
         content = ttk.Frame(self.body)
         content.pack(fill="both", expand=True, pady=12)
         content.columnconfigure(0, weight=1)
@@ -217,6 +227,122 @@ class MasterWindow:
             return
         self.submit(lambda: self.api.set_user_enabled(user, enabled, confirmed=True),
                     lambda _: self.refresh_users())
+
+    def show_reports(self):
+        if self.busy or self.closing or not self.authenticated:
+            return
+        self.view = "reports"
+        self.report_offset = 0
+        self.report_filter = None
+        self.clear_body()
+        self.controls = []
+        bar = ttk.Frame(self.body)
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Diagnostic reports", font=("Segoe UI", 15, "bold")).pack(side="left")
+        self.add_button(bar, "Sign out", self.logout, side="right")
+        self.add_button(bar, "Users", self.return_users, side="right")
+        self.add_button(bar, "Refresh", self.refresh_reports, side="right")
+        filters = ttk.Frame(self.body)
+        filters.pack(fill="x")
+        for state in (None, *MasterApi.REPORT_STATES):
+            self.add_button(filters, "All" if state is None else state.title(),
+                            lambda value=state: self.filter_reports(value))
+        self.report_filter_label = ttk.Label(filters, text="Filter: all")
+        self.report_filter_label.pack(side="right")
+        panel = ttk.Frame(self.body)
+        panel.pack(fill="both", expand=True)
+        self.report_tree = self.tree(panel, ("created", "platform", "engine", "protocol", "status"),
+                                     ("Created (UTC)", "Platform", "Engine", "Protocol", "Status"))
+        for col, width in (("created", 170), ("platform", 85), ("engine", 100),
+                           ("protocol", 125), ("status", 100)):
+            self.report_tree.column(col, width=width)
+        self.report_tree.configure(height=5)
+        self.report_tree.bind("<<TreeviewSelect>>", self.on_report)
+        nav = ttk.Frame(self.body)
+        nav.pack(fill="x")
+        self.r_prev = self.add_button(nav, "Previous", lambda: self.change_reports(-50))
+        self.r_next = self.add_button(nav, "Next", lambda: self.change_reports(50))
+        self.r_status = {state: self.add_button(nav, state.title(),
+                                               lambda value=state: self.change_report_status(value))
+                         for state in MasterApi.REPORT_STATES}
+        detail = ttk.Frame(self.body)
+        detail.pack(fill="both", expand=True)
+        self.report_text = tk.Text(detail, height=7, wrap="word", bg=PANEL, fg=FG,
+                                   state="disabled", font=("Consolas", 10))
+        scroll = ttk.Scrollbar(detail, command=self.report_text.yview)
+        self.report_text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.report_text.pack(fill="both", expand=True)
+        ttk.Label(self.body, text="Structured consent-based reports only. Resolved is a support status, not proof of VPN repair.",
+                  foreground=MUTED, wraplength=680).pack(anchor="w", pady=4)
+        self.refresh_reports()
+
+    def report_detail(self, value):
+        self.report_text.configure(state="normal")
+        self.report_text.delete("1.0", tk.END)
+        self.report_text.insert("1.0", value)
+        self.report_text.configure(state="disabled")
+
+    def refresh_reports(self):
+        if self.busy or self.closing or self.view != "reports":
+            return
+        self.clear_inventory()
+        offset, status = self.report_offset, self.report_filter
+        self.submit(lambda: self.api.diagnostics(offset, status), self.display_reports)
+
+    def filter_reports(self, status):
+        if self.busy or self.closing or self.view != "reports":
+            return
+        self.report_filter = status
+        self.report_offset = 0
+        self.report_filter_label.configure(text="Filter: " + (status or "all"))
+        self.refresh_reports()
+
+    def change_reports(self, delta):
+        if self.busy or self.closing or self.view != "reports":
+            return
+        self.report_offset = max(0, self.report_offset + delta)
+        self.refresh_reports()
+
+    def display_reports(self, result):
+        rows, self.reports_more = result
+        for row in rows:
+            self.report_rows[row["id"]] = row
+            stamp = datetime.fromtimestamp(row["created_at"], timezone.utc).strftime("%Y-%m-%d %H:%M")
+            self.report_tree.insert("", "end", iid=row["id"], values=(
+                stamp, row["platform"], row["engine"], row["protocol"], row["status"]))
+
+    def on_report(self, _):
+        if self.view != "reports":
+            return
+        selected = self.report_tree.selection()
+        row = self.report_rows.get(selected[0]) if selected else None
+        if row is None:
+            self.report_detail("")
+        else:
+            lines = ["Report: " + row["id"], "User: " + row["user_id"],
+                     "Device: " + row["device_id"], "Server: " + (row["server_id"] or "None"),
+                     "App: " + row["app_version"] + " | Engine: " + row["engine_version"],
+                     "Network: " + row["network"], "Events:"]
+            lines.extend(event["code"] + " / " + str(event["elapsed_ms"]) + " ms"
+                         for event in row["events"])
+            self.report_detail("\n".join(lines))
+        self.update_controls()
+
+    def change_report_status(self, status):
+        if self.busy or self.closing or self.view != "reports":
+            return
+        selected = self.report_tree.selection()
+        row = self.report_rows.get(selected[0]) if selected else None
+        if row is None or status == row["status"] or status not in MasterApi.REPORT_STATES:
+            return
+        report_id = row["id"]
+        if not messagebox.askyesno("Confirm support status",
+                                   "Set report " + report_id + " to " + status +
+                                   "?\nThis changes the support record only.", parent=self.root):
+            return
+        self.submit(lambda: self.api.set_report_status(report_id, status, confirmed=True),
+                    lambda _: self.refresh_reports())
 
     def show_access(self):
         if self.busy or self.closing or self.view != "users":
@@ -350,6 +476,8 @@ class MasterWindow:
     def return_users(self):
         if self.busy or self.closing:
             return
+        self.report_rows.clear()
+        self.reports_more = False
         self.access_user = None
         self.access_rows.clear()
         self.access_more = False
@@ -439,7 +567,16 @@ class MasterWindow:
     def update_controls(self):
         for widget in self.controls:
             widget.state(["disabled"] if self.busy or self.closing else ["!disabled"])
-        if self.authenticated and self.view == "access":
+        if self.authenticated and self.view == "reports":
+            selected = self.report_tree.selection()
+            row = self.report_rows.get(selected[0]) if selected else None
+            for button, allowed in ((self.r_prev, self.report_offset > 0),
+                                    (self.r_next, self.reports_more),
+                                    *((button, row is not None and row["status"] != state)
+                                      for state, button in self.r_status.items())):
+                if not allowed or self.busy or self.closing:
+                    button.state(["disabled"])
+        elif self.authenticated and self.view == "access":
             selected = self.access_tree.selection()
             row = self.access_rows.get(selected[0]) if selected else None
             for button, allowed in ((self.a_prev, self.access_offset > 0),
@@ -530,6 +667,12 @@ class MasterWindow:
         self.empty_tree(self.device_tree)
 
     def clear_inventory(self):
+        if self.view == "reports":
+            self.report_rows.clear()
+            self.reports_more = False
+            self.empty_tree(self.report_tree)
+            self.report_detail("")
+            return
         if self.view == "access":
             self.access_rows.clear()
             self.access_more = False
