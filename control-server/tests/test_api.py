@@ -498,14 +498,20 @@ def local_controller(env):
             assert not worker.is_alive(), "Loopback controller did not stop"
 
 
-def test_master_real_controller_workflow(local_controller, monkeypatch):
+def test_master_real_controller_workflow(local_controller, monkeypatch, tmp_path):
     from pathlib import Path
+    import subprocess
     import httpx
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from wnt_agent.core import LocalInterface, VerifiedRemoval, apply_removal
+    from wnt_agent.receipt import sign_live_removal_receipt
+    from wnt_control.node_identity import enroll_node_identity, import_with_pinned_identity
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "master-client"))
     from wnt_master.api import ApiError, MasterApi
 
-    origin, app, _ = local_controller
+    origin, app, db = local_controller
     master = MasterApi(origin, allow_local_http=True)
     code = pyotp.TOTP(app.state.test_totp_secret).at(app.state.test_epoch)
     master.login("master", PASSWORD, code)
@@ -551,6 +557,40 @@ def test_master_real_controller_workflow(local_controller, monkeypatch):
             removal = master.revocations()[0][0]
             assert removal["intent_id"] == peer.json()["id"]
             assert removal["revision"] == 2 and removal["status"] == "pending_agent"
+
+            # Disposable node identity and simulated interface, with the actual
+            # agent removal, signing and pinned-receipt import implementations.
+            signing = Ed25519PrivateKey.generate()
+            private_pem = signing.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption())
+            public_pem = signing.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+            enroll_node_identity(db, server_id, public_pem)
+            timestamp = now()
+            job = VerifiedRemoval(removal["intent_id"], server_id, removal["revision"],
+                                  _test_public_key(7), timestamp + 100)
+            peers = {job.public_key}
+
+            def simulated_wg(args, **kwargs):
+                assert kwargs["shell"] is False
+                if args[1] == "show":
+                    return subprocess.CompletedProcess(args, 0, stdout="\n".join(sorted(peers)))
+                assert args == ["/usr/bin/wg", "set", "wgtest", "peer", job.public_key, "remove"]
+                peers.discard(job.public_key)
+                return subprocess.CompletedProcess(args, 0, stdout="")
+
+            result = apply_removal(job, {server_id: LocalInterface("wgtest", "/usr/bin/wg")},
+                                   tmp_path / "integration-agent.db", execute=True,
+                                   runner=simulated_wg, now=timestamp)
+            assert result["status"] == "removed_from_live_interface" and not peers
+            receipt = sign_live_removal_receipt(job, result, private_pem, now=timestamp)
+            import_with_pinned_identity(db, receipt, server_id, now=timestamp)
+            observed = master.revocations()[0][0]
+            assert observed == {**removal, "status": "live_removal_observed_only",
+                                "result_status": "removed_from_live_interface",
+                                "observed_at": timestamp, "imported_at": timestamp}
+
             assert master.set_user_enabled(user_id, False, confirmed=True)["enabled"] is False
             assert client.get("/v1/auth/me").status_code == 401
     finally:
