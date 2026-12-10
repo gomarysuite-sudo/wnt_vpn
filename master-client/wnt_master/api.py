@@ -220,3 +220,25 @@ class MasterApi:
         if row["id"] != server_id or row["enabled"] is not enabled:
             raise ApiError("Unverified catalog state; refresh catalog")
         return row
+
+
+    def user_server_access(self, user_id, offset=0):
+        data = self._request("GET", "/v1/admin/users/" + identifier(user_id)
+                             + "/servers" + self._page(offset))
+        if not isinstance(data, list) or len(data) > 50:
+            raise ApiError("Invalid access inventory")
+        rows = []
+        for record in data:
+            row = self._server(record)
+            if type(record.get("granted")) is not bool:
+                raise ApiError("Invalid access state")
+            rows.append({**row, "granted": record["granted"]})
+        if len({row["id"] for row in rows}) != len(rows):
+            raise ApiError("Duplicate server identifiers")
+        return rows, len(data) == 50
+
+    def set_user_server_access(self, user_id, server_id, granted, *, confirmed=False):
+        if confirmed is not True or type(granted) is not bool:
+            raise ApiError("Explicit access change confirmation required")
+        path = "/v1/admin/users/" + identifier(user_id) + "/servers/" + identifier(server_id)
+        self._request("PUT" if granted else "DELETE", path, expected=204)
