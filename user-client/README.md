@@ -65,3 +65,29 @@ The key pair is ephemeral; dropping a Python reference does not guarantee
 memory erasure. No registration is performed, because persistent local
 key custody and recovery have not been implemented. Do not use this
 laboratory adapter with production credentials or deploy it to users.
+
+
+## Experimental Windows key custody
+
+The Windows vault uses current-user DPAPI (no plaintext fallback, no
+machine-wide scope, no UI) to protect private and public key material.
+Records are bound to an independently trusted controller identity,
+account, device and server. An existing absolute private directory must
+be supplied by the caller. Only ciphertext is written; a complete
+record is published with a hard link on a filesystem supporting that
+operation, without overwriting an existing record. Recovery validates
+the binding and re-derives the public key using the approved wg utility.
+On errors, do not regenerate or register a replacement automatically.
+
+Native Windows CI tests the DPAPI round trip, duplicate protection,
+wrong binding, damaged records and inconsistent derived public keys
+with disposable test material and a mocked derivation adapter.
+Linux rejects use of native DPAPI and tests identity validation.
+
+This is not yet a production key manager: directory ownership and ACL
+provisioning, trusted controller identity derivation, verified Windows
+wg binaries, recovery/rotation, and engine integration remain pending.
+DPAPI cannot defend against malware running as the same Windows user;
+Python does not guarantee erasure of immutable byte copies. Do not
+store production credentials or enable peer registration using this
+experimental vault. No server, tunnel or GUI changes are included.
