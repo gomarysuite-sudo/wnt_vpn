@@ -1,5 +1,6 @@
 """Development Master API client. No VPN engine or local privileged operations."""
 import http.client
+import ipaddress
 import json
 import re
 import ssl
@@ -157,3 +158,65 @@ class MasterApi:
                 or data.get("vpn_revocation") not in ("pending_agent", "not_applicable")):
             raise ApiError("Unverified result; refresh device list")
         return {**row, "vpn_revocation": data["vpn_revocation"]}
+
+
+    @staticmethod
+    def _server_fields(name, region, endpoint, port, protocol):
+        if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 100
+                or not isinstance(region, str) or not 1 <= len(region.strip()) <= 64
+                or any(not c.isprintable() for c in name + region)
+                or not isinstance(endpoint, str) or not 1 <= len(endpoint) <= 253
+                or type(port) is not int or not 1 <= port <= 65535
+                or protocol not in ("amneziawg", "wireguard", "vless", "openvpn",
+                                    "openvpn-cloak", "openvpn-shadowsocks", "ikev2")):
+            raise ApiError("Invalid server fields")
+        try:
+            host = str(ipaddress.ip_address(endpoint))
+            if "%" in host:
+                raise ApiError("Scoped IP addresses are unsupported")
+        except ValueError:
+            host = endpoint.lower().rstrip(".")
+            if not host or any(not re.fullmatch(
+                    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                    for label in host.split(".")):
+                raise ApiError("Expected IP address or DNS hostname") from None
+        return {"name": name.strip(), "region": region.strip(), "endpoint": host,
+                "port": port, "protocol": protocol}
+
+    @classmethod
+    def _server(cls, row):
+        if not isinstance(row, dict) or type(row.get("enabled")) is not bool:
+            raise ApiError("Invalid server record")
+        fields = cls._server_fields(*(row.get(k) for k in
+            ("name", "region", "endpoint", "port", "protocol")))
+        return {**fields, "id": identifier(row.get("id")), "enabled": row["enabled"]}
+
+    def servers(self, offset=0):
+        data = self._request("GET", "/v1/admin/servers" + self._page(offset))
+        if not isinstance(data, list) or len(data) > 50:
+            raise ApiError("Invalid server inventory")
+        rows = [self._server(row) for row in data]
+        if len({row["id"] for row in rows}) != len(rows):
+            raise ApiError("Duplicate server identifiers")
+        return rows, len(data) == 50
+
+    def create_server(self, name, region, endpoint, port, protocol, *, confirmed=False):
+        if confirmed is not True:
+            raise ApiError("Explicit catalog registration confirmation required")
+        fields = self._server_fields(name, region, endpoint, port, protocol)
+        data = self._request("POST", "/v1/admin/servers", payload=fields, expected=201)
+        row = self._server(data)
+        if any(row[key] != value for key, value in fields.items()):
+            raise ApiError("Unverified registration result; refresh catalog")
+        return row
+
+    def set_server_enabled(self, server_id, enabled, *, confirmed=False):
+        if confirmed is not True or type(enabled) is not bool:
+            raise ApiError("Explicit catalog state change confirmation required")
+        server_id = identifier(server_id)
+        data = self._request("PATCH", "/v1/admin/servers/" + server_id,
+                             payload={"enabled": enabled})
+        row = self._server(data)
+        if row["id"] != server_id or row["enabled"] is not enabled:
+            raise ApiError("Unverified catalog state; refresh catalog")
+        return row
