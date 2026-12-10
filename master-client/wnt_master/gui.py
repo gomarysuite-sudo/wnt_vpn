@@ -1,0 +1,364 @@
+"""Development desktop client. All API work is serialized off the UI thread."""
+import argparse
+import queue
+import threading
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+from .api import ApiError, MasterApi
+
+
+BG = "#17191d"
+PANEL = "#22252b"
+FG = "#f3f4f6"
+ACCENT = "#ff922e"
+MUTED = "#aeb4be"
+
+
+class MasterWindow:
+    def __init__(self, root, api):
+        self.root, self.api = root, api
+        self.results = queue.Queue()
+        self.busy = False
+        self.closing = False
+        self.authenticated = False
+        self.user_offset = self.device_offset = 0
+        self.users_more = self.devices_more = False
+        self.user_id = None
+        self.users = {}
+        self.devices = {}
+        root.title("WNT VPN Master | WHY NOT TEAM")
+        root.geometry("1000x640")
+        root.minsize(760, 500)
+        root.configure(bg=BG)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        style = ttk.Style(root)
+        style.theme_use("clam")
+        style.configure(".", background=BG, foreground=FG, fieldbackground=PANEL,
+                        font=("Segoe UI", 10))
+        style.configure("TButton", background=PANEL, padding=8)
+        style.map("TButton", foreground=[("disabled", MUTED)],
+                  background=[("active", "#343942")])
+        style.configure("Accent.TButton", background=ACCENT, foreground="#101114")
+        style.map("Accent.TButton", background=[("active", "#ffae65"),
+                                                  ("disabled", PANEL)],
+                  foreground=[("disabled", MUTED)])
+        style.configure("Treeview", background=PANEL, fieldbackground=PANEL,
+                        foreground=FG, rowheight=28)
+        style.map("Treeview", background=[("selected", "#92501c")],
+                  foreground=[("selected", FG)])
+        style.configure("Treeview.Heading", background=BG, foreground=FG)
+        ttk.Label(root, text="WNT VPN MASTER", foreground=ACCENT,
+                  font=("Segoe UI", 23, "bold")).pack(anchor="w", padx=24, pady=(20, 0))
+        ttk.Label(root, text="WHY NOT TEAM  |  Development administration client",
+                  foreground=MUTED).pack(anchor="w", padx=24, pady=(0, 15))
+        self.status = tk.StringVar(value="Administrator login required.")
+        ttk.Label(root, textvariable=self.status, wraplength=700).pack(
+            side="bottom", fill="x", padx=24, pady=14)
+        self.body = ttk.Frame(root, padding=24)
+        self.body.pack(fill="both", expand=True)
+        self.show_login()
+        root.after(60, self.poll)
+
+    def clear_body(self):
+        for widget in self.body.winfo_children():
+            widget.destroy()
+
+    def show_login(self):
+        self.authenticated = False
+        self.clear_body()
+        self.controls = []
+        self.user_id = None
+        self.users.clear()
+        self.devices.clear()
+        self.user_offset = self.device_offset = 0
+        self.users_more = self.devices_more = False
+        self.entries = []
+        for label, secret in (("Administrator username", False),
+                              ("Password", True), ("Six-digit MFA code", True)):
+            ttk.Label(self.body, text=label).pack(anchor="w", pady=(8, 3))
+            entry = ttk.Entry(self.body, width=38, show="*" if secret else "")
+            entry.pack(anchor="w")
+            self.entries.append(entry)
+            self.controls.append(entry)
+        button = ttk.Button(self.body, text="Sign in", style="Accent.TButton",
+                            command=self.login)
+        button.pack(anchor="w", pady=16)
+        self.controls.append(button)
+        self.entries[0].focus_set()
+
+    def login(self):
+        if self.busy:
+            return
+        username, password, code = (entry.get() for entry in self.entries)
+        for entry in self.entries[1:]:
+            entry.delete(0, tk.END)
+        self.submit(lambda: self.api.login(username, password, code), self.logged_in)
+
+    def logged_in(self, _):
+        self.authenticated = True
+        self.show_dashboard()
+        self.refresh_users()
+
+    def show_dashboard(self):
+        self.clear_body()
+        self.controls = []
+        toolbar = ttk.Frame(self.body)
+        toolbar.pack(fill="x")
+        ttk.Label(toolbar, text="User and device inventory",
+                  font=("Segoe UI", 15, "bold")).pack(side="left")
+        self.add_button(toolbar, "Sign out", self.logout, side="right")
+        self.add_button(toolbar, "Refresh", self.refresh_users, side="right")
+        content = ttk.Frame(self.body)
+        content.pack(fill="both", expand=True, pady=12)
+        content.columnconfigure(0, weight=1)
+        content.columnconfigure(1, weight=1)
+        content.rowconfigure(0, weight=1)
+        left, right = ttk.Frame(content), ttk.Frame(content)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        right.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        self.user_tree = self.tree(left, ("username", "status"),
+                                   ("User", "Account"))
+        self.device_tree = self.tree(right, ("platform", "status"),
+                                     ("Platform / device ID", "Device"))
+        self.user_tree.bind("<<TreeviewSelect>>", self.on_user)
+        self.device_tree.bind("<<TreeviewSelect>>", lambda _: self.update_controls())
+        user_nav, device_nav = ttk.Frame(left), ttk.Frame(right)
+        user_nav.pack(fill="x")
+        device_nav.pack(fill="x")
+        self.u_prev = self.add_button(user_nav, "Previous", lambda: self.change_users(-50))
+        self.u_next = self.add_button(user_nav, "Next", lambda: self.change_users(50))
+        self.d_prev = self.add_button(device_nav, "Previous", lambda: self.change_devices(-50))
+        self.d_next = self.add_button(device_nav, "Next", lambda: self.change_devices(50))
+        self.revoke_button = self.add_button(right, "Revoke selected device",
+                                             self.revoke, style="Accent.TButton")
+        ttk.Label(self.body, text="Device disabled in API does not prove tunnel revocation.",
+                  foreground=MUTED, wraplength=650).pack(anchor="w", pady=4)
+        self.update_controls()
+
+    def add_button(self, parent, text, callback, *, side="left", style="TButton"):
+        button = ttk.Button(parent, text=text, command=callback, style=style)
+        button.pack(side=side, padx=3, pady=5)
+        self.controls.append(button)
+        return button
+
+    @staticmethod
+    def tree(parent, columns, headings):
+        tree = ttk.Treeview(parent, columns=columns, show="headings", selectmode="browse")
+        for col, heading in zip(columns, headings):
+            tree.heading(col, text=heading)
+            tree.column(col, width=210 if col != "status" else 85, stretch=True)
+        scroll = ttk.Scrollbar(parent, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        tree.pack(fill="both", expand=True)
+        return tree
+
+    def update_controls(self):
+        for widget in self.controls:
+            widget.state(["disabled"] if self.busy or self.closing else ["!disabled"])
+        if self.authenticated:
+            selected = self.device_tree.selection()
+            valid = bool(selected and self.devices.get(selected[0], {}).get("enabled"))
+            for button, allowed in ((self.u_prev, self.user_offset > 0),
+                                    (self.u_next, self.users_more),
+                                    (self.d_prev, self.user_id is not None and self.device_offset > 0),
+                                    (self.d_next, self.devices_more),
+                                    (self.revoke_button, valid and self.user_id is not None)):
+                if not allowed or self.busy or self.closing:
+                    button.state(["disabled"])
+
+    def submit(self, operation, done):
+        if self.busy or self.closing:
+            return
+        self.busy = True
+        self.status.set("Contacting controller...")
+        self.update_controls()
+
+        def run():
+            try:
+                self.results.put((done, operation(), None))
+            except ApiError as exc:
+                self.results.put((done, None, str(exc)))
+            except Exception:
+                self.results.put((done, None, "Unexpected client error; refresh before retrying."))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def poll(self):
+        try:
+            done, value, error = self.results.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self.busy = False
+            if self.closing:
+                self.finish_close()
+                return
+            if error:
+                # Any request failure invalidates the visible inventory, so
+                # stale selections cannot trigger a second mutation.
+                if self.authenticated:
+                    self.clear_inventory()
+                self.status.set(error)
+                messagebox.showerror("WNT Master", error, parent=self.root)
+            else:
+                self.status.set("Ready.")
+                done(value)
+            self.update_controls()
+        self.root.after(60, self.poll)
+
+    @staticmethod
+    def empty_tree(tree):
+        tree.delete(*tree.get_children())
+
+    def clear_devices(self):
+        self.devices.clear()
+        self.devices_more = False
+        self.empty_tree(self.device_tree)
+
+    def clear_inventory(self):
+        self.users.clear()
+        self.user_id = None
+        self.users_more = False
+        self.empty_tree(self.user_tree)
+        self.clear_devices()
+
+    def refresh_users(self):
+        if self.busy:
+            return
+        self.clear_inventory()
+        offset = self.user_offset
+        self.submit(lambda: self.api.users(offset), self.display_users)
+
+    def change_users(self, delta):
+        if self.busy:
+            return
+        self.user_offset += delta
+        self.refresh_users()
+
+    def display_users(self, result):
+        rows, self.users_more = result
+        for row in rows:
+            self.users[row["id"]] = row
+            self.user_tree.insert("", "end", iid=row["id"],
+                                  values=(row["username"], "Enabled" if row["enabled"] else "Disabled"))
+
+    def on_user(self, _):
+        if self.busy:
+            return
+        selected = self.user_tree.selection()
+        if not selected or selected[0] not in self.users:
+            self.user_id = None
+            self.clear_devices()
+            self.update_controls()
+            return
+        self.user_id = selected[0]
+        self.device_offset = 0
+        self.refresh_devices()
+
+    def refresh_devices(self):
+        if self.busy or self.user_id is None:
+            return
+        self.clear_devices()
+        user, offset = self.user_id, self.device_offset
+        self.submit(lambda: self.api.devices(user, offset), self.display_devices)
+
+    def display_devices(self, result):
+        rows, self.devices_more = result
+        # The user selection can change visually while the request runs.
+        if self.user_tree.selection() != (self.user_id,):
+            self.user_id = None
+            self.clear_devices()
+            self.user_tree.selection_remove(*self.user_tree.selection())
+            self.status.set("Select a user again to load devices.")
+            return
+        for row in rows:
+            self.devices[row["id"]] = row
+            self.device_tree.insert("", "end", iid=row["id"],
+                                    values=(row["platform"] + " / " + row["id"],
+                                            "Enabled" if row["enabled"] else "Disabled"))
+
+    def change_devices(self, delta):
+        if self.busy:
+            return
+        self.device_offset += delta
+        self.refresh_devices()
+
+    def revoke(self):
+        if self.busy or self.user_id is None:
+            return
+        selection = self.device_tree.selection()
+        if not selection or not self.devices.get(selection[0], {}).get("enabled"):
+            return
+        user, device = self.user_id, selection[0]
+        if self.user_tree.selection() != (user,):
+            return
+        if not messagebox.askyesno("Confirm device revocation",
+                                   "Disable device " + device + "?\n"
+                                   "This action cannot be undone here.\n"
+                                   "Actual tunnel revocation is not confirmed.",
+                                   parent=self.root):
+            return
+        self.submit(lambda: self.api.revoke(user, device, confirmed=True),
+                    self.revoked)
+
+    def revoked(self, result):
+        self.status.set("Device disabled in API: " + result["vpn_revocation"])
+        messagebox.showinfo("Device disabled",
+                            "Controller status: " + result["vpn_revocation"] +
+                            "\nThis is not proof of tunnel termination.",
+                            parent=self.root)
+        self.refresh_devices()
+
+    def logout(self):
+        if not self.busy:
+            self.submit(self.api.logout, lambda _: self.show_login())
+
+    def close(self):
+        if self.closing:
+            return
+        self.closing = True
+        self.update_controls()
+        if not self.busy:
+            self.finish_close()
+
+    def finish_close(self):
+        # No concurrent logout while an API mutation is in progress.
+        def logout_worker():
+            try:
+                self.api.logout()
+            except Exception:
+                pass
+            finally:
+                self.results.put((None, None, None))
+
+        threading.Thread(target=logout_worker, daemon=True).start()
+        self.status.set("Closing session...")
+        self.root.after(60, self.wait_close)
+
+    def wait_close(self):
+        try:
+            self.results.get_nowait()
+        except queue.Empty:
+            self.root.after(60, self.wait_close)
+        else:
+            self.root.destroy()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="WNT VPN Master desktop (development)")
+    parser.add_argument("--origin", required=True)
+    parser.add_argument("--allow-local-http", action="store_true")
+    args = parser.parse_args()
+    try:
+        api = MasterApi(args.origin, allow_local_http=args.allow_local_http)
+    except ApiError as exc:
+        parser.error(str(exc))
+    root = tk.Tk()
+    MasterWindow(root, api)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
