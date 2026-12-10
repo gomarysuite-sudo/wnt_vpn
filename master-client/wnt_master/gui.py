@@ -1,6 +1,7 @@
 """Development desktop client. All API work is serialized off the UI thread."""
 import argparse
 import queue
+import re
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -146,8 +147,25 @@ class MasterWindow:
         device_nav.pack(fill="x")
         self.u_prev = self.add_button(user_nav, "Previous", lambda: self.change_users(-50))
         self.u_next = self.add_button(user_nav, "Next", lambda: self.change_users(50))
-        self.access_button = self.add_button(left, "Server access", self.show_access,
+        account_actions = ttk.Frame(left)
+        account_actions.pack(fill="x")
+        self.access_button = self.add_button(account_actions, "Server access", self.show_access,
                                              style="Accent.TButton")
+        self.account_toggle = self.add_button(account_actions, "Enable / disable", self.toggle_account)
+        account_form = ttk.Frame(self.body)
+        account_form.pack(fill="x", pady=6)
+        ttk.Label(account_form, text="New username").grid(row=0, column=0, sticky="w")
+        ttk.Label(account_form, text="Password (12+ characters)").grid(row=0, column=1, sticky="w")
+        ttk.Label(account_form, text="Confirm password").grid(row=0, column=2, sticky="w")
+        self.account_entries = []
+        for i in range(3):
+            entry = ttk.Entry(account_form, width=22, show="*" if i else "")
+            entry.grid(row=1, column=i, padx=(0, 6), sticky="ew")
+            account_form.columnconfigure(i, weight=1)
+            self.account_entries.append(entry)
+            self.controls.append(entry)
+        self.add_button(self.body, "Create regular account", self.register_account,
+                        style="Accent.TButton")
         self.d_prev = self.add_button(device_nav, "Previous", lambda: self.change_devices(-50))
         self.d_next = self.add_button(device_nav, "Next", lambda: self.change_devices(50))
         self.revoke_button = self.add_button(right, "Revoke selected device",
@@ -156,6 +174,49 @@ class MasterWindow:
                   foreground=MUTED, wraplength=650).pack(anchor="w", pady=4)
         self.update_controls()
 
+
+    def register_account(self):
+        if self.busy or self.closing or self.view != "users":
+            return
+        username, password, repeat = (entry.get() for entry in self.account_entries)
+        # Clear both secret fields even on invalid input or cancelled confirmation.
+        for entry in self.account_entries[1:]:
+            entry.delete(0, tk.END)
+        if (not re.fullmatch(r"[A-Za-z0-9_.-]{3,64}", username)
+                or not 12 <= len(password) <= 256 or password != repeat):
+            messagebox.showerror("Create account", "Check username and matching passwords.",
+                                 parent=self.root)
+            return
+        if not messagebox.askyesno("Create regular account",
+                                   "Create " + username.lower() +
+                                   "?\nNo VPN access is granted automatically.",
+                                   parent=self.root):
+            return
+        self.submit(lambda: self.api.create_user(username, password, confirmed=True),
+                    self.account_created)
+
+    def account_created(self, _):
+        self.account_entries[0].delete(0, tk.END)
+        self.refresh_users()
+
+    def toggle_account(self):
+        if self.busy or self.closing or self.view != "users":
+            return
+        selected = self.user_tree.selection()
+        row = self.users.get(selected[0]) if selected else None
+        if row is None:
+            return
+        user, enabled = row["id"], not row["enabled"]
+        warning = ("Enabling does not restore previously removed VPN peers."
+                   if enabled else "Disabling revokes API sessions and queues peer removal. "
+                   "Live VPN termination is not confirmed.")
+        if not messagebox.askyesno("Confirm account state",
+                                   ("Enable " if enabled else "Disable ") +
+                                   row["username"] + "?\n" + user + "\n" + warning,
+                                   parent=self.root):
+            return
+        self.submit(lambda: self.api.set_user_enabled(user, enabled, confirmed=True),
+                    lambda _: self.refresh_users())
 
     def show_access(self):
         if self.busy or self.closing or self.view != "users":
@@ -400,6 +461,7 @@ class MasterWindow:
             user_selection = self.user_tree.selection()
             selected_user = bool(user_selection and user_selection[0] in self.users)
             for button, allowed in ((self.access_button, selected_user),
+                                    (self.account_toggle, selected_user),
                                     (self.u_prev, self.user_offset > 0),
                                     (self.u_next, self.users_more),
                                     (self.d_prev, self.user_id is not None and self.device_offset > 0),
