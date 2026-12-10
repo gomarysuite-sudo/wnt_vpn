@@ -15,6 +15,7 @@ import tempfile
 
 from .api import ApiError, identifier
 from .key_adapter import EphemeralKeyPair, KeyAdapterError, _canonical_key
+from .windows_acl import DirectorySecurityError, PrivateDirectory
 
 
 class VaultError(Exception):
@@ -100,6 +101,27 @@ class KeyVault:
         except (OSError, ValueError, TypeError):
             raise VaultError("Existing absolute key vault directory required") from None
         self.backend = WindowsDPAPI() if backend is None else backend
+        self._directory_security = None
+
+    @classmethod
+    def open_private(cls, directory, *, create=False):
+        """Use native DPAPI and a verified private directory; no mock backend."""
+        try:
+            security = PrivateDirectory()
+            path = security.create(directory) if create is True else security.verify(directory)
+            vault = cls(path)
+            vault._directory_security = security
+            vault._verify_directory()
+            return vault
+        except DirectorySecurityError:
+            raise VaultError("Private vault directory verification failed") from None
+
+    def _verify_directory(self):
+        if self._directory_security is not None:
+            try:
+                self._directory_security.verify(self.directory)
+            except DirectorySecurityError:
+                raise VaultError("Private vault directory verification failed") from None
 
     @staticmethod
     def _binding(controller_id, account_id, device_id, server_id):
@@ -116,6 +138,7 @@ class KeyVault:
 
     def has_record(self, controller_id, account_id, device_id, server_id):
         """Distinguish absence from an unreadable or suspicious existing record."""
+        self._verify_directory()
         binding = self._binding(controller_id, account_id, device_id, server_id)
         target = self.directory / (binding.hex() + ".dpapi")
         try:
@@ -132,6 +155,7 @@ class KeyVault:
         return True
 
     def store(self, pair, controller_id, account_id, device_id, server_id):
+        self._verify_directory()
         binding = self._binding(controller_id, account_id, device_id, server_id)
         target = self.directory / (binding.hex() + ".dpapi")
         if not isinstance(pair, EphemeralKeyPair) or pair._private is None:
@@ -156,6 +180,7 @@ class KeyVault:
                 handle.write(protected)
                 handle.flush()
                 os.fsync(handle.fileno())
+            self._verify_directory()
             os.link(temporary, target)
         except FileExistsError:
             raise VaultError("Key already exists; recover rather than replace") from None
