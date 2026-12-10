@@ -45,3 +45,23 @@ VPN configuration. The controller still enforces account, device and
 server authorization. No automatic retry or local key generation is
 implemented here. Tests exercise authorized requests, idempotency,
 conflicts, denied servers and removal intent after grant revocation.
+
+
+## WireGuard key utility laboratory
+
+The key adapter invokes only upstream `wg genkey` and `wg pubkey`
+(see https://www.wireguard.com/quickstart/#key-generation). The private
+key is passed through stdin, not command-line arguments, logs, or files.
+The adapter accepts an absolute operator-approved executable and its
+independently verified SHA-256, rechecked before each invocation.
+Trust the installation and protect the executable and its parent
+directory: hashing alone does not establish provenance or prevent races.
+
+Linux CI installs wireguard-tools from the runner's distribution and
+compares its public key derivation with the cryptography X25519 library.
+Windows CI covers mocked process invocations and validation only.
+This is a disposable key-generation test, not a tunnel implementation.
+The key pair is ephemeral; dropping a Python reference does not guarantee
+memory erasure. No registration is performed, because persistent local
+key custody and recovery have not been implemented. Do not use this
+laboratory adapter with production credentials or deploy it to users.
