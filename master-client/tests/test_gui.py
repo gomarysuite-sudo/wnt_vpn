@@ -10,7 +10,7 @@ from wnt_master.api import ApiError
 from wnt_master.gui import MasterWindow
 
 
-USER, DEVICE, SERVER = str(uuid4()), str(uuid4()), str(uuid4())
+USER, DEVICE, SERVER, NEW_USER = (str(uuid4()) for _ in range(4))
 
 
 class FakeApi:
@@ -21,6 +21,7 @@ class FakeApi:
         self.calls = []
         self.catalog = []
         self.granted = False
+        self.accounts = [{"id": USER, "username": "demo", "enabled": True}]
 
     def login(self, username, password, code):
         self.calls.append(("login", username))
@@ -28,9 +29,25 @@ class FakeApi:
             raise ApiError("Invalid login")
 
     def users(self, offset):
-        return [{"id": USER, "username": "demo", "enabled": True}], False
+        return [dict(row) for row in self.accounts], False
+
+    def create_user(self, username, password, *, confirmed=False):
+        if not confirmed or password != "development-only-password":
+            raise ApiError("Invalid creation")
+        row = {"id": NEW_USER, "username": username.lower(), "enabled": True}
+        self.accounts.append(row)
+        return dict(row)
+
+    def set_user_enabled(self, user_id, enabled, *, confirmed=False):
+        if not confirmed or user_id != NEW_USER:
+            raise ApiError("Invalid target")
+        row = next(row for row in self.accounts if row["id"] == user_id)
+        row["enabled"] = enabled
+        return dict(row)
 
     def devices(self, user_id, offset):
+        if user_id == NEW_USER:
+            return [], False
         if user_id != USER:
             raise ApiError("Wrong user")
         return [{"id": DEVICE, "platform": "windows", "enabled": self.enabled}], False
@@ -190,6 +207,32 @@ class GuiTests(unittest.TestCase):
         self.wait(lambda: not self.window.authenticated and not self.window.busy)
         self.assertEqual(self.window.access_rows, {})
         self.assertIsNone(self.window.access_user)
+
+    def test_account_creation_and_state(self):
+        self.sign_in()
+        for entry, value in zip(self.window.account_entries,
+                                ("Alice", "development-only-password", "mismatch")):
+            entry.insert(0, value)
+        self.window.register_account()
+        self.assertFalse(self.window.busy)
+        self.assertEqual(len(self.api.accounts), 1)
+        self.assertEqual([e.get() for e in self.window.account_entries[1:]], ["", ""])
+        for entry in self.window.account_entries[1:]:
+            entry.insert(0, "development-only-password")
+        self.window.register_account()
+        self.wait(lambda: NEW_USER in self.window.users and not self.window.busy)
+        self.assertEqual(self.window.users[NEW_USER]["username"], "alice")
+        self.assertEqual([e.get() for e in self.window.account_entries], ["", "", ""])
+        self.window.user_tree.selection_set(NEW_USER)
+        self.wait(lambda: self.window.user_id == NEW_USER and not self.window.busy)
+        self.window.toggle_account()
+        self.wait(lambda: NEW_USER in self.window.users and not self.window.busy
+                  and not self.window.users[NEW_USER]["enabled"])
+        self.window.user_tree.selection_set(NEW_USER)
+        self.wait(lambda: self.window.user_id == NEW_USER and not self.window.busy)
+        self.window.toggle_account()
+        self.wait(lambda: NEW_USER in self.window.users and not self.window.busy
+                  and self.window.users[NEW_USER]["enabled"])
 
     def test_failed_logout_clears_dashboard(self):
         self.sign_in()
