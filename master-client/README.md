@@ -1,7 +1,7 @@
 # WNT VPN Master — development console
 
 First Windows-compatible administration client, using Python 3.12 and
-the standard library. No installer, desktop GUI or VPN engine yet.
+the standard library. No installer or VPN engine yet.
 
 From master-client, connect to a separately started local development
 Control Server with an enrolled administrator (see control-server/README.md):
@@ -26,6 +26,28 @@ revocation survives restart. Device revocation is irreversible here.
 
 Run python -m unittest discover -s tests -v from master-client.
 CI covers the HTTP contract against a local test fixture on Windows
-and Linux. Real Control Server integration, GUI, user/server management,
+and Linux. Real Control Server integration, expanded user/server management,
 production TLS deployment, installers and end-to-end VPN enforcement
 remain future milestones.
+
+
+## Desktop interface
+
+The initial Tkinter desktop UI uses the WHY NOT TEAM dark/orange palette.
+From master-client, launch it with Python 3.12 including Tk:
+
+    python -m wnt_master.gui --origin http://127.0.0.1:8000 --allow-local-http
+
+Use only a trusted local development controller for this HTTP example.
+The same MasterApi implementation handles authentication and requests.
+Network calls run on a worker thread; mutation controls are disabled while
+a request is active. The dashboard lists users and devices with pagination,
+explicit confirmation before device revocation, and session sign-out.
+It shows the controller's pending-agent status, not a tunnel-disconnect claim.
+Closing attempts logout after pending requests finish.
+
+CI runs GUI smoke tests using a simulated API on Windows and a Linux virtual
+display, in addition to the existing HTTP contract tests. These tests are not
+evidence of real controller integration or production VPN functionality.
+No installer, VPN engine, production logo asset or full administration suite
+is included in this milestone.
