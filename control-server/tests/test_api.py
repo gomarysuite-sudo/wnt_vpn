@@ -442,3 +442,27 @@ def test_admin_user_server_grant_inventory_is_scoped(env):
     assert all(not row["granted"] for row in c.get(alice_path, headers=a).json())
     assert c.get(bob_path, headers=a).json() == [
         {**row, "granted": row["id"] == second} for row in rows]
+
+
+def test_revocation_inventory_pending_and_permissions(env):
+    c, _ = env
+    master = login(c)
+    user, alice = add_user(c, master, "alice")
+    server = add_server(c, master)
+    assert c.put(f"/v1/admin/users/{user}/servers/{server}", headers=master).status_code == 204
+    device = c.post("/v1/devices", headers=alice, json={"platform": "windows"}).json()["id"]
+    created = c.post(f"/v1/devices/{device}/peers/{server}", headers=alice,
+                     json={"public_key": _test_public_key(1)})
+    assert created.status_code == 202
+    path = "/v1/admin/revocations"
+    assert c.get(path).status_code == 401
+    assert c.get(path, headers=alice).status_code == 403
+    assert c.get(path, headers=master).json() == []
+    assert c.post(f"/v1/admin/users/{user}/devices/{device}/revoke",
+                  headers=master).status_code == 200
+    assert c.get(path, headers=master).json() == [{
+        "intent_id": created.json()["id"], "user_id": user, "device_id": device,
+        "server_id": server, "revision": 2, "status": "pending_agent",
+        "result_status": None, "observed_at": None, "imported_at": None}]
+    assert c.get(path + "?limit=1&offset=1", headers=master).json() == []
+    assert c.get(path + "?limit=101", headers=master).status_code == 422

@@ -38,6 +38,8 @@ class Handler(BaseHTTPRequestHandler):
         self.server.calls.append(("GET", self.path))
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
             self.send_json(401, {})
+        elif self.path == "/v1/admin/revocations?limit=50&offset=0":
+            self.send_json(200, self.server.removals)
         elif self.path.startswith("/v1/admin/diagnostics?limit=50&offset=0"):
             self.send_json(200, [row for row in self.server.reports
                                  if "&status=" not in self.path or self.path.endswith("&status=" + row["status"])])
@@ -127,6 +129,7 @@ class MasterApiTests(unittest.TestCase):
         self.server.calls = []
         self.server.catalog = []
         self.server.reports = [dict(REPORT_FIELDS)]
+        self.server.removals = []
         self.server.accounts = [{"id": USER, "username": "demo", "role": "user", "enabled": True}]
         self.server.granted = False
         self.server.role = "admin"
@@ -300,6 +303,28 @@ class MasterApiTests(unittest.TestCase):
         self.server.reports = [REPORT_FIELDS, REPORT_FIELDS]
         with self.assertRaises(ApiError):
             self.api.diagnostics()
+
+    def test_revocation_inventory(self):
+        self.login()
+        row = {"intent_id": REPORT, "user_id": USER, "device_id": DEVICE,
+               "server_id": SERVER, "revision": 2, "status": "pending_agent",
+               "result_status": None, "observed_at": None, "imported_at": None}
+        self.server.removals = [row]
+        self.assertEqual(self.api.revocations(), ([row], False))
+        observation = {**row, "status": "live_removal_observed_only",
+                       "result_status": "already_absent_from_live_interface",
+                       "observed_at": 1760000000, "imported_at": 1760000001}
+        self.server.removals = [observation]
+        self.assertEqual(self.api.revocations(), ([observation], False))
+        for bad in ({**row, "observed_at": 1760000000},
+                    {**observation, "result_status": "unknown"},
+                    {**row, "revision": True}, {**row, "status": "permanently_revoked"}):
+            self.server.removals = [bad]
+            with self.assertRaises(ApiError):
+                self.api.revocations()
+        self.server.removals = [row, row]
+        with self.assertRaises(ApiError):
+            self.api.revocations()
 
     def test_transport(self):
         for origin in (self.origin, "http://example.org", "https://user:pass@example.org",

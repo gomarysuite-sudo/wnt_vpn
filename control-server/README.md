@@ -126,3 +126,14 @@ and can be removed. Requires administrator authorization and MFA enrollment,
 rejects nonexistent or administrator target accounts, and uses bounded
 pagination. Existing PUT/DELETE grant routes are unchanged. No schema
 migration or VPN-node change is required.
+
+
+## Administrator revocation inventory
+
+GET /v1/admin/revocations returns a paginated, administrator-only view
+of removal intents. A stored observation is shown only when its intent,
+server and revision match the current removal intent and its result is
+an accepted live-interface observation. Pending means no matching
+observation. No public keys, signatures or receipt contents are returned.
+Neither status establishes durable configuration removal, current VPN
+traffic state or permanent revocation. No schema migration is required.

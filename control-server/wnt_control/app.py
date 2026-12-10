@@ -368,6 +368,38 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
         intents = s.scalars(select(PeerIntent).order_by(PeerIntent.id).offset(offset).limit(limit))
         return [public_peer_intent(intent) for intent in intents]
 
+    @app.get("/v1/admin/revocations")
+    def admin_revocations(
+        limit: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+        actor: User = Depends(admin),
+        s: Session = Depends(session),
+    ):
+        # Match only observations for the current removal revision and node.
+        # A receipt is historical evidence, not proof of persistent removal.
+        q = select(PeerIntent, Device.user_id, AgentReceipt).join(
+            Device, Device.id == PeerIntent.device_id
+        ).outerjoin(
+            AgentReceipt,
+            (AgentReceipt.intent_id == PeerIntent.id)
+            & (AgentReceipt.revision == PeerIntent.revision)
+            & (AgentReceipt.server_id == PeerIntent.server_id)
+            & AgentReceipt.result_status.in_((
+                "removed_from_live_interface", "already_absent_from_live_interface")),
+        ).where(PeerIntent.desired_action == "remove").order_by(
+            PeerIntent.id).offset(offset).limit(limit)
+        return [{
+            "intent_id": intent.id,
+            "user_id": user_id,
+            "device_id": intent.device_id,
+            "server_id": intent.server_id,
+            "revision": intent.revision,
+            "status": "live_removal_observed_only" if receipt else "pending_agent",
+            "result_status": receipt.result_status if receipt else None,
+            "observed_at": receipt.observed_at if receipt else None,
+            "imported_at": receipt.imported_at if receipt else None,
+        } for intent, user_id, receipt in s.execute(q)]
+
     @app.get("/v1/admin/node-identities")
     def admin_node_identities(
         limit: int = Query(50, ge=1, le=100),

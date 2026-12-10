@@ -20,6 +20,7 @@ class FakeApi:
         self.fail_logout = False
         self.calls = []
         self.catalog = []
+        self.removals = []
         self.reports = [{"id": REPORT, "user_id": USER, "device_id": DEVICE,
                          "server_id": None, "app_version": "1.2.3", "engine_version": "2.0",
                          "engine": "amnezia", "network": "wifi", "platform": "windows",
@@ -88,6 +89,9 @@ class FakeApi:
         if (user_id, server_id, confirmed) != (USER, SERVER, True):
             raise ApiError("Invalid grant target")
         self.granted = granted
+
+    def revocations(self, offset):
+        return [dict(row) for row in self.removals], False
 
     def diagnostics(self, offset, status=None):
         return [dict(row) for row in self.reports if status is None or row["status"] == status], False
@@ -273,6 +277,34 @@ class GuiTests(unittest.TestCase):
         self.window.logout()
         self.wait(lambda: not self.window.authenticated and not self.window.busy)
         self.assertEqual(self.window.report_rows, {})
+
+    def test_revocation_monitor_refresh_and_cleanup(self):
+        row = {"intent_id": REPORT, "user_id": USER, "device_id": DEVICE,
+               "server_id": SERVER, "revision": 2, "status": "pending_agent",
+               "result_status": None, "observed_at": None, "imported_at": None}
+        self.api.removals = [row]
+        self.sign_in()
+        self.window.show_revocations()
+        self.wait(lambda: REPORT in self.window.removal_rows and not self.window.busy)
+        self.assertIn("Pending agent", self.window.removal_tree.item(REPORT, "values"))
+        self.api.removals = [{**row, "status": "live_removal_observed_only",
+                              "result_status": "already_absent_from_live_interface",
+                              "observed_at": 1760000000, "imported_at": 1760000001}]
+        self.window.refresh_revocations()
+        self.wait(lambda: REPORT in self.window.removal_rows and not self.window.busy)
+        self.assertIn("Live absence observed", self.window.removal_tree.item(REPORT, "values"))
+        self.window.removal_tree.selection_set(REPORT)
+        with patch("wnt_master.gui.messagebox.showinfo") as dialog:
+            self.window.revocation_detail()
+            self.assertIn("Not proof of permanent revocation", dialog.call_args.args[1])
+        self.window.return_users()
+        self.wait(lambda: USER in self.window.users and not self.window.busy)
+        self.assertEqual(self.window.removal_rows, {})
+        self.window.show_revocations()
+        self.wait(lambda: REPORT in self.window.removal_rows and not self.window.busy)
+        self.window.logout()
+        self.wait(lambda: not self.window.authenticated and not self.window.busy)
+        self.assertEqual(self.window.removal_rows, {})
 
     def test_failed_logout_clears_dashboard(self):
         self.sign_in()

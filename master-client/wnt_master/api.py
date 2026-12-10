@@ -347,3 +347,39 @@ class MasterApi:
         if row["id"] != report_id or row["status"] != status:
             raise ApiError("Unverified diagnostic status; refresh inventory")
         return row
+
+
+    def revocations(self, offset=0):
+        data = self._request("GET", "/v1/admin/revocations" + self._page(offset))
+        if not isinstance(data, list) or len(data) > 50:
+            raise ApiError("Invalid revocation inventory")
+        rows = []
+        for record in data:
+            if not isinstance(record, dict):
+                raise ApiError("Invalid revocation record")
+            row = {k: identifier(record.get(k)) for k in
+                   ("intent_id", "user_id", "device_id", "server_id")}
+            revision = record.get("revision")
+            if type(revision) is not int or not 1 <= revision <= 2147483647:
+                raise ApiError("Invalid removal revision")
+            status = record.get("status")
+            result, observed, imported = (record.get(k) for k in
+                                           ("result_status", "observed_at", "imported_at"))
+            if status == "pending_agent":
+                if any(v is not None for v in (result, observed, imported)):
+                    raise ApiError("Inconsistent pending removal")
+            elif status == "live_removal_observed_only":
+                if (result not in ("removed_from_live_interface",
+                                   "already_absent_from_live_interface")
+                        or type(observed) is not int or type(imported) is not int
+                        or not 0 <= observed <= 253402300799
+                        or not 0 <= imported <= 253402300799):
+                    raise ApiError("Invalid removal observation")
+            else:
+                raise ApiError("Unknown removal status")
+            rows.append({**row, "revision": revision, "status": status,
+                         "result_status": result, "observed_at": observed,
+                         "imported_at": imported})
+        if len({r["intent_id"] for r in rows}) != len(rows):
+            raise ApiError("Duplicate removal identifiers")
+        return rows, len(data) == 50
