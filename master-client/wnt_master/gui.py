@@ -25,6 +25,9 @@ class MasterWindow:
         self.closing = False
         self.authenticated = False
         self.view = "login"
+        self.removal_rows = {}
+        self.removal_offset = 0
+        self.removals_more = False
         self.report_rows = {}
         self.report_offset = 0
         self.reports_more = False
@@ -81,6 +84,9 @@ class MasterWindow:
     def show_login(self):
         self.authenticated = False
         self.view = "login"
+        self.removal_rows.clear()
+        self.removal_offset = 0
+        self.removals_more = False
         self.report_rows.clear()
         self.report_offset = 0
         self.reports_more = False
@@ -138,6 +144,7 @@ class MasterWindow:
         self.add_button(toolbar, "Refresh", self.refresh_users, side="right")
         self.add_button(toolbar, "Servers", self.show_servers, side="right")
         self.add_button(toolbar, "Reports", self.show_reports, side="right")
+        self.add_button(toolbar, "Revocations", self.show_revocations, side="right")
         content = ttk.Frame(self.body)
         content.pack(fill="both", expand=True, pady=12)
         content.columnconfigure(0, weight=1)
@@ -227,6 +234,74 @@ class MasterWindow:
             return
         self.submit(lambda: self.api.set_user_enabled(user, enabled, confirmed=True),
                     lambda _: self.refresh_users())
+
+    def show_revocations(self):
+        if self.busy or self.closing or not self.authenticated:
+            return
+        self.view = "revocations"
+        self.removal_offset = 0
+        self.clear_body()
+        self.controls = []
+        bar = ttk.Frame(self.body)
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Peer removal monitor",
+                  font=("Segoe UI", 15, "bold")).pack(side="left")
+        self.add_button(bar, "Sign out", self.logout, side="right")
+        self.add_button(bar, "Users", self.return_users, side="right")
+        self.add_button(bar, "Refresh", self.refresh_revocations, side="right")
+        panel = ttk.Frame(self.body)
+        panel.pack(fill="both", expand=True, pady=8)
+        self.removal_tree = self.tree(panel, ("device", "server", "revision", "status"),
+                                      ("Device ID", "Server ID", "Revision", "Observation"))
+        for col, width in (("device", 245), ("server", 245), ("revision", 70), ("status", 180)):
+            self.removal_tree.column(col, width=width)
+        self.removal_tree.bind("<<TreeviewSelect>>", lambda _: self.update_controls())
+        nav = ttk.Frame(self.body)
+        nav.pack(fill="x")
+        self.v_prev = self.add_button(nav, "Previous", lambda: self.change_revocations(-50))
+        self.v_next = self.add_button(nav, "Next", lambda: self.change_revocations(50))
+        self.v_detail = self.add_button(nav, "Observation details", self.revocation_detail)
+        ttk.Label(self.body, text="Pending means no matching receipt. Observed means historical live-interface absence only. Neither confirms permanent revocation.",
+                  foreground=MUTED, wraplength=680).pack(anchor="w", pady=6)
+        self.refresh_revocations()
+
+    def refresh_revocations(self):
+        if self.busy or self.closing or self.view != "revocations":
+            return
+        self.clear_inventory()
+        offset = self.removal_offset
+        self.submit(lambda: self.api.revocations(offset), self.display_revocations)
+
+    def change_revocations(self, delta):
+        if self.busy or self.closing or self.view != "revocations":
+            return
+        self.removal_offset = max(0, self.removal_offset + delta)
+        self.refresh_revocations()
+
+    def display_revocations(self, result):
+        rows, self.removals_more = result
+        for row in rows:
+            self.removal_rows[row["intent_id"]] = row
+            self.removal_tree.insert("", "end", iid=row["intent_id"], values=(
+                row["device_id"], row["server_id"], row["revision"],
+                "Pending agent" if row["status"] == "pending_agent" else "Live absence observed"))
+
+    def revocation_detail(self):
+        if self.busy or self.closing or self.view != "revocations":
+            return
+        selected = self.removal_tree.selection()
+        row = self.removal_rows.get(selected[0]) if selected else None
+        if row is None:
+            return
+        lines = ["Intent: " + row["intent_id"], "User: " + row["user_id"],
+                 "Device: " + row["device_id"], "Server: " + row["server_id"],
+                 "Revision: " + str(row["revision"]), "Status: " + row["status"]]
+        if row["observed_at"] is not None:
+            lines.extend(["Result: " + row["result_status"],
+                          "Observed UTC: " + datetime.fromtimestamp(row["observed_at"], timezone.utc).isoformat(),
+                          "Imported UTC: " + datetime.fromtimestamp(row["imported_at"], timezone.utc).isoformat()])
+        lines.append("Not proof of permanent revocation or current tunnel state.")
+        messagebox.showinfo("Removal observation", "\n".join(lines), parent=self.root)
 
     def show_reports(self):
         if self.busy or self.closing or not self.authenticated:
@@ -476,6 +551,8 @@ class MasterWindow:
     def return_users(self):
         if self.busy or self.closing:
             return
+        self.removal_rows.clear()
+        self.removals_more = False
         self.report_rows.clear()
         self.reports_more = False
         self.access_user = None
@@ -567,7 +644,14 @@ class MasterWindow:
     def update_controls(self):
         for widget in self.controls:
             widget.state(["disabled"] if self.busy or self.closing else ["!disabled"])
-        if self.authenticated and self.view == "reports":
+        if self.authenticated and self.view == "revocations":
+            selected = self.removal_tree.selection()
+            for button, allowed in ((self.v_prev, self.removal_offset > 0),
+                                    (self.v_next, self.removals_more),
+                                    (self.v_detail, bool(selected and selected[0] in self.removal_rows))):
+                if not allowed or self.busy or self.closing:
+                    button.state(["disabled"])
+        elif self.authenticated and self.view == "reports":
             selected = self.report_tree.selection()
             row = self.report_rows.get(selected[0]) if selected else None
             for button, allowed in ((self.r_prev, self.report_offset > 0),
@@ -667,6 +751,11 @@ class MasterWindow:
         self.empty_tree(self.device_tree)
 
     def clear_inventory(self):
+        if self.view == "revocations":
+            self.removal_rows.clear()
+            self.removals_more = False
+            self.empty_tree(self.removal_tree)
+            return
         if self.view == "reports":
             self.report_rows.clear()
             self.reports_more = False
