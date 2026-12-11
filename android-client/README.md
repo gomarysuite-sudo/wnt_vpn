@@ -79,3 +79,23 @@ capability is a CI failure, not a skipped success.
 References:
 - https://git.zx2c4.com/wireguard-android/about/
 - https://github.com/ReactiveCircus/android-emulator-runner
+
+
+## Laboratory tunnel configuration adapter
+
+The debug variant can translate the fixed public parameter contract
+`wireguard_isolated_lab_v1` from the controller-to-kernel laboratory
+into the upstream Android WireGuard Config object using a locally
+generated KeyPair. Exact schema, canonical identifiers, expected
+intent/server binding, nonzero canonical server public key, and the
+fixed IPv4 documentation-range endpoint and addresses are required.
+Unexpected fields, default routes, custom DNS and same client/server
+key are rejected. Instrumentation tests inspect the resulting upstream
+configuration on Android without logging its private key material.
+
+This is not a general configuration importer or a VPN connection.
+The caller must obtain parameters from a trusted serialized laboratory
+flow; the JSON and its identifiers do not independently authenticate
+the server or prove freshness. No HTTP parameter endpoint, persistent
+key custody, VPN service, public network routing or DNS is enabled.
+The native engine still cannot activate a tunnel in this build.
