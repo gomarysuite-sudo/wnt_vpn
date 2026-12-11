@@ -36,7 +36,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :vpn-lab:assembleDebug :vpn-lab:assembleDebugAndroidTest :vpn-lab:lintDebug
       - name: Verify native engine packaging and absent VPN service
         run: |
           python3 scripts/check_wireguard_apk.py app/build/outputs/apk/debug/app-debug.apk
@@ -72,4 +72,4 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 1800
           emulator-options: ${{ steps.acceleration.outputs.options }}
-          script: cd android-client && gradle --no-daemon :app:connectedDebugAndroidTest
+          script: cd android-client && gradle --no-daemon :app:connectedDebugAndroidTest :vpn-lab:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.wntDisposableLab=1
