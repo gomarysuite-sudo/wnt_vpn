@@ -67,13 +67,15 @@ class VpnLifecycleTest {
                     By.res("android:id/button1").pkg("com.android.vpndialogs")), 15000)
                     ?: throw AssertionError("Android system VPN consent dialog not found")
                 approve.click()
+                assertTrue("Lab activity did not return after consent",
+                    device.wait(Until.hasObject(By.pkg(context.packageName)), 15000))
                 val deadline = SystemClock.elapsedRealtime() + 15000
                 var consent: Int? = null
                 while (consent == null && SystemClock.elapsedRealtime() < deadline) {
                     scenario.onActivity { consent = it.consentResult }
                     if (consent == null) SystemClock.sleep(100)
                 }
-                assertEquals(Activity.RESULT_OK, consent)
+                assertTrue("System VPN consent not granted", consent == Activity.RESULT_OK)
                 assertNull(VpnService.prepare(context))
 
                 // Activity stays foreground while the upstream backend establishes TUN.
