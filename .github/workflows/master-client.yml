@@ -26,6 +26,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install -r requirements-ssh.txt
       - run: python -m unittest discover -s tests -v
       - run: python -m wnt_master --help
       - name: Install Linux graphical test environment
