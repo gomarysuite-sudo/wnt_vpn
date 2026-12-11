@@ -46,3 +46,47 @@ Implement equivalent Kotlin policy and parity tests, Windows/Android probe
 adapters, user UI, authorized endpoint delivery, and actual tunnel health
 checks as subsequent gates. No live probes, recommendation UI, automatic
 connection or Android implementation are included in this initial module.
+
+
+## Protocol-specific availability
+
+The current catalog has separate server IDs for protocol endpoints, not
+a physical VPS grouping or signed profile version registry. The planned UI
+groups endpoints by node and displays availability for each compatible
+protocol/transport/engine. Do not equate geographic proximity or ICMP
+response with availability of all protocols on the same host.
+
+The protocol-health review separates not_checked, stale,
+transport_reachable, handshake_verified, data_path_verified, probe_failed,
+policy_blocked and unsupported. A probe failure is scoped to the particular
+profile and current network, not proof of a server outage. Rank verified
+profiles using comparable authenticated probe latency, not raw port checks.
+An unverified fast endpoint must not outrank a slower verified data path
+in the verified recommendation. If no verified result exists, show
+unverified candidates separately for a permitted connection attempt,
+not a verified recommendation or Connected state.
+
+The policy module binds both health observations and latency samples to
+an exact profile version ID, server ID and protocol. Future signed profile
+delivery must bind that ID to endpoint, port, transport, engine, server
+identity and routing/security constraints. No such registry is introduced
+by this PR. Only current authorized compatible profile versions are
+considered. Old profile, network and stale evidence are excluded.
+The caller must invalidate state on account/device/session changes.
+
+Protocol adapters must distinguish:
+- WireGuard/AmneziaWG: reachability hints are not success; use the engine's
+  authenticated peer handshake and controlled in-tunnel data check.
+- VLESS/REALITY, TLS transports, OpenVPN and IKEv2: use verified protocol
+  identity/authentication and a controlled data check through that engine.
+  A TCP connect, TLS connection or open port alone is insufficient.
+- Optional future SSH and QUIC-based profiles: implement only after
+  dedicated compatibility, authentication, UDP/routing and leak tests.
+
+Run checks only against authorized nodes with approved device credentials
+and reviewed adapters, under the existing routing/kill-switch policy.
+Do not start parallel system VPN connections or send unauthenticated
+probe packets merely to infer success. Probe timeouts, concurrency and
+cancellation must be bounded. Actual native probes and trusted profile
+issuance remain separate implementation gates. The tests use synthetic
+observations solely to verify policy, not to assert protocol availability.
