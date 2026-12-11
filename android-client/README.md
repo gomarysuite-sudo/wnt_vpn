@@ -55,3 +55,27 @@ References:
 - https://central.sonatype.com/artifact/com.wireguard.android/tunnel/1.0.20260102
 - https://developer.android.com/build/releases/agp-8-10-0-release-notes
 - https://www.rfc-editor.org/rfc/rfc7748
+
+
+## Android native runtime laboratory
+
+CI additionally boots a disposable x86_64 Android API 35 emulator and
+runs connectedDebugAndroidTest. The native runtime test constructs the
+upstream GoBackend, invokes its JNI version method, requires an empty
+running-tunnel set and checks that the VPN service is not registered.
+A separate instrumentation test creates a disposable non-exportable
+Android Keystore AES key, tests authenticated encryption, recovery after
+reopening Keystore, rejection of modified ciphertext or associated data,
+and deletes the temporary alias.
+
+This is a runtime smoke test and a platform key-protection feasibility
+test, not a persistent VPN key vault or hardware-backed security claim.
+No VPN service is enabled, no tunnel starts and no user credentials or
+production endpoints are used. ARM64 execution, device-specific key
+custody, secure configuration issuance, VPN lifecycle and packet/leak
+tests remain open. Emulator startup or missing instrumentation
+capability is a CI failure, not a skipped success.
+
+References:
+- https://git.zx2c4.com/wireguard-android/about/
+- https://github.com/ReactiveCircus/android-emulator-runner
