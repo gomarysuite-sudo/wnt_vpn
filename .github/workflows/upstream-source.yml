@@ -1,0 +1,39 @@
+name: Amnezia upstream source inventory
+on:
+  pull_request:
+    paths:
+      - 'upstream-baseline/**'
+      - '.github/workflows/upstream-source.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'upstream-baseline/**'
+      - '.github/workflows/upstream-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s upstream-baseline -p 'test_*.py' -v
+      - name: Fetch exact public baseline and recursive submodules
+        run: |
+          set -eu
+          source_dir="$RUNNER_TEMP/amnezia-source"
+          git init "$source_dir"
+          git -C "$source_dir" -c credential.helper= fetch --depth 1 https://github.com/amnezia-vpn/amnezia-client.git 83932d654fab005ced49f0b5e75ee6404b15f6a1
+          git -C "$source_dir" checkout --detach FETCH_HEAD
+          git -C "$source_dir" remote add origin https://github.com/amnezia-vpn/amnezia-client.git
+          git -C "$source_dir" -c credential.helper= submodule update --init --recursive --depth 1
+      - name: Verify source inventory without executing upstream recipes
+        run: python upstream-baseline/audit.py "$RUNNER_TEMP/amnezia-source"
