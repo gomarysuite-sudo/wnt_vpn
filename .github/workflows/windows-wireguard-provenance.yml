@@ -1,0 +1,46 @@
+name: Windows WireGuard package provenance
+on:
+  pull_request:
+    paths:
+      - 'user-client/wnt_user/windows_release.py'
+      - 'user-client/tools/test_windows_release.py'
+      - '.github/workflows/windows-wireguard-provenance.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'user-client/wnt_user/windows_release.py'
+      - 'user-client/tools/test_windows_release.py'
+      - '.github/workflows/windows-wireguard-provenance.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: user-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography==44.0.3
+      - run: python -m unittest discover -s tools -p test_windows_release.py -v
+      - name: Verify signed release list, MSI digest and Windows Authenticode
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP ("wnt-msi-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+          try {
+            python -m wnt_user.windows_release --output-dir $dir
+            if ($LASTEXITCODE -ne 0) { throw "Upstream release verification failed" }
+            $msi = Join-Path $dir "wireguard-amd64-1.1.1.msi"
+            $signature = Get-AuthenticodeSignature -LiteralPath $msi
+            if ($signature.Status -ne "Valid" -or -not $signature.SignerCertificate) {
+              throw "Windows Authenticode verification failed"
+            }
+            Write-Output ("Verified Authenticode signer: " + $signature.SignerCertificate.Subject)
+          } finally {
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop
+          }
