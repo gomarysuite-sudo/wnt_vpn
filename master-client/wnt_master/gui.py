@@ -9,6 +9,7 @@ from tkinter import ttk, messagebox, simpledialog
 
 from .api import ApiError, MasterApi
 from .ssh_preflight import probe
+from .deployment_gui import PlanEditor
 
 
 BG = "#17191d"
@@ -547,6 +548,7 @@ class MasterWindow:
         self.s_prev = self.add_button(nav, "Previous", lambda: self.change_servers(-50))
         self.s_next = self.add_button(nav, "Next", lambda: self.change_servers(50))
         self.s_toggle = self.add_button(nav, "Enable / disable selected", self.toggle_server)
+        self.add_button(nav, "Plan deployment", self.show_deployment_plan)
         form = ttk.Frame(self.body)
         form.pack(fill="x", pady=6)
         self.server_entries = []
@@ -571,6 +573,19 @@ class MasterWindow:
         ttk.Label(self.body, text="Catalog metadata only: no VPS installation, health check or tunnel shutdown.",
                   foreground=MUTED, wraplength=680).pack(anchor="w", pady=5)
         self.refresh_servers()
+
+    def show_deployment_plan(self):
+        if self.busy or self.closing or not self.authenticated or self.view != "servers":
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("WNT VPN — deployment compatibility")
+        dialog.transient(self.root)
+        dialog.configure(bg=BG)
+        editor = PlanEditor(dialog)
+        editor.pack(fill="both", expand=True)
+        ttk.Button(dialog, text="Close", command=dialog.destroy).pack(pady=(0, 12))
+        dialog.grab_set()
+        self.root.wait_window(dialog)
 
     def ssh_preflight(self):
         if self.busy or self.closing or not self.authenticated or self.view != "servers":
