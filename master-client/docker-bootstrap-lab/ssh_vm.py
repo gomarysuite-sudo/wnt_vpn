@@ -1,0 +1,210 @@
+"""Disposable CI only. No public SSH destinations or general remote executor."""
+import base64
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import paramiko
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wnt_master.api import ApiError
+from wnt_master.ssh_preflight import _fingerprint, probe
+
+HOST = "127.0.0.1"
+USER = "wntlab"
+REMOTE = "/usr/local/lib/wnt-docker-lab/ssh-bootstrap.sh"
+COMMAND = "sudo -n -- " + REMOTE
+MAX_OUTPUT = 4096
+
+
+def execute(port, password, fingerprint, *, confirmed=False):
+    if (os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_OS") != "Linux"
+            or os.environ.get("WNT_SSH_BOOTSTRAP_LAB") != "1"
+            or confirmed is not True or type(port) is not int or not 1 <= port <= 65535
+            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", password)
+            or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint)):
+        raise ApiError("Explicit disposable SSH laboratory approval required")
+    sock = transport = channel = watchdog = None
+    try:
+        sock = socket.create_connection((HOST, port), timeout=8)
+        transport = paramiko.Transport(sock)
+        transport.banner_timeout = 8
+        transport.auth_timeout = 8
+        watchdog = threading.Timer(600, transport.close)
+        watchdog.daemon = True
+        watchdog.start()
+        transport.start_client(timeout=8)
+        if not hmac.compare_digest(_fingerprint(transport.get_remote_server_key()), fingerprint):
+            raise ApiError("SSH host key mismatch; no password was sent")
+        transport.auth_password(USER, password, fallback=False)
+        if not transport.is_authenticated():
+            raise ApiError("SSH authentication rejected")
+        channel = transport.open_session(timeout=8)
+        channel.settimeout(8)
+        channel.exec_command(COMMAND)
+        channel.shutdown_write()
+        output = bytearray()
+        discarded = 0
+        deadline = time.monotonic() + 580
+        while True:
+            if channel.recv_ready():
+                output.extend(channel.recv(1024))
+            if channel.recv_stderr_ready():
+                discarded += len(channel.recv_stderr(1024))
+            if len(output) + discarded > MAX_OUTPUT:
+                raise ApiError("SSH bootstrap response exceeded limit")
+            if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
+                if channel.recv_exit_status() != 0:
+                    raise ApiError("SSH bootstrap command failed")
+                match = re.fullmatch(
+                    rb"WNT_SSH_BOOTSTRAP=1\nversion=([a-zA-Z0-9.+:~_-]{1,128})\npid=([0-9]{1,10})\ncontainer=ok\n",
+                    bytes(output))
+                if not match or int(match[2]) <= 1:
+                    raise ApiError("Invalid SSH bootstrap receipt")
+                return match[1].decode("ascii"), int(match[2])
+            if time.monotonic() >= deadline:
+                raise ApiError("SSH bootstrap timed out; state is unknown")
+            time.sleep(0.05)
+    except ApiError:
+        raise
+    except (OSError, EOFError, ValueError, paramiko.SSHException):
+        raise ApiError("SSH bootstrap failed; remote state is unknown") from None
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+        for resource in (channel, transport, sock):
+            if resource is not None:
+                try:
+                    resource.close()
+                except (OSError, EOFError, paramiko.SSHException):
+                    pass
+
+
+def seed(folder, nonce, password):
+    source = Path(__file__).resolve().parent
+    key = folder / "host-ed25519"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+                   check=True, timeout=15, stdout=subprocess.DEVNULL)
+    public = key.with_suffix(".pub").read_text().strip()
+    parts = public.split()
+    if parts[0] != "ssh-ed25519":
+        raise RuntimeError("Unexpected generated host key")
+    trusted = _fingerprint(paramiko.Ed25519Key(data=base64.b64decode(parts[1], validate=True)))
+    password_hash = subprocess.run(["openssl", "passwd", "-6", "-stdin"],
+        input=password+"\n", text=True, capture_output=True, check=True, timeout=10).stdout.strip()
+    if not password_hash.startswith("$6$"):
+        raise RuntimeError("Unexpected password hash")
+    config = {
+        "disable_root": True,
+        "ssh_pwauth": True,
+        "ssh_quiet_keygen": True,
+        "ssh_deletekeys": True,
+        "ssh_genkeytypes": ["ed25519"],
+        "ssh_keys": {"ed25519_private": key.read_text(), "ed25519_public": public},
+        "ssh_publish_hostkeys": {"enabled": False},
+        "users": [{"name": USER, "lock_passwd": False, "passwd": password_hash,
+                   "shell": "/bin/sh",
+                   "sudo": ['ALL=(root) NOPASSWD: /usr/bin/true "", ' + REMOTE + ' ""']}],
+        "package_update": False, "package_upgrade": False,
+        "write_files": [
+            {"path": "/etc/wnt-docker-bootstrap-lab", "permissions": "0600",
+             "content": "disposable-cloud-vm-v1\n"},
+            *[{"path": "/usr/local/lib/wnt-docker-lab/" + name, "permissions": "0700",
+               "content": (source / name).read_text()}
+              for name in ("install-docker.sh", "ssh-bootstrap.sh")],
+        ],
+        "runcmd": [["/bin/sh", "-c", "printf 'WNT_SSH_READY:" + nonce + "\\n' > /dev/ttyS1"]],
+    }
+    (folder / "user-data").write_text("#cloud-config\n" + json.dumps(config) + "\n")
+    (folder / "meta-data").write_text("instance-id: wnt-ssh-" + nonce + "\nlocal-hostname: wnt-ssh-lab\n")
+    subprocess.run(["cloud-localds", str(folder/"seed.img"), str(folder/"user-data"),
+                    str(folder/"meta-data")], check=True, timeout=30)
+    return trusted
+
+
+def main():
+    if (len(sys.argv) != 3 or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_OS") != "Linux"
+            or os.environ.get("WNT_SSH_BOOTSTRAP_LAB") != "1" or os.geteuid() == 0):
+        raise RuntimeError("Disposable hosted SSH laboratory required")
+    os.umask(0o077)
+    base = Path(sys.argv[1]).resolve(strict=True)
+    folder = Path(sys.argv[2]).resolve(strict=True)
+    if base.name != "noble-server-cloudimg-amd64.img" or not folder.is_dir() or any(folder.iterdir()):
+        raise RuntimeError("Expected verified Ubuntu image and empty private directory")
+    if folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
+        raise RuntimeError("Private laboratory directory required")
+    nonce, password = secrets.token_hex(16), secrets.token_urlsafe(32)
+    fingerprint = seed(folder, nonce, password)
+    disk = folder / "guest.qcow2"
+    subprocess.run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2",
+                    "-b", str(base), str(disk), "16G"], check=True, timeout=30)
+    with socket.socket() as listener:
+        listener.bind((HOST, 0))
+        port = listener.getsockname()[1]
+    acceleration = ["-accel", "tcg,thread=multi", "-cpu", "max"]
+    if os.access("/dev/kvm", os.R_OK | os.W_OK):
+        acceleration = ["-accel", "kvm", "-cpu", "host"]
+    vm = subprocess.Popen(["qemu-system-x86_64", *acceleration, "-m", "4096", "-smp", "2",
+        "-display", "none", "-monitor", "none", "-serial", "file:"+str(folder/"serial.log"),
+        "-serial", "file:"+str(folder/"bootstrap.log"), "-no-reboot",
+        "-drive", f"file={disk},if=virtio,format=qcow2",
+        "-drive", f"file={folder/'seed.img'},if=virtio,format=raw,readonly=on",
+        "-netdev", f"user,id=guestnet,hostfwd=tcp:{HOST}:{port}-:22",
+        "-device", "virtio-net-pci,netdev=guestnet"], stdin=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 360
+        ready = ("WNT_SSH_READY:" + nonce).encode("ascii")
+        log = folder / "bootstrap.log"
+        while time.monotonic() < deadline:
+            if vm.poll() is not None:
+                raise RuntimeError("Guest stopped before SSH readiness")
+            if log.exists() and ready in log.read_bytes().splitlines():
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("Guest SSH readiness timeout")
+        # No trust-on-first-use: reject a deliberately wrong pin before
+        # performing the actual read-only Master preflight.
+        wrong = "SHA256:" + ("A" if fingerprint[7] != "A" else "B") + fingerprint[8:]
+        try:
+            execute(port, password, wrong, confirmed=True)
+        except ApiError as error:
+            if "host key mismatch" not in str(error):
+                raise
+        else:
+            raise RuntimeError("Wrong SSH fingerprint was accepted")
+        before = probe(HOST, port, USER, password, fingerprint, confirmed=True)
+        if not before.ready_for_review or before.docker_present:
+            raise RuntimeError("Guest is not a clean supported VPS")
+        first = execute(port, password, fingerprint, confirmed=True)
+        after = probe(HOST, port, USER, password, fingerprint, confirmed=True)
+        if not after.ready_for_review or not after.docker_present:
+            raise RuntimeError("Docker missing after remote bootstrap")
+        second = execute(port, password, fingerprint, confirmed=True)
+        if first != second:
+            raise RuntimeError("SSH rerun changed package version or daemon PID")
+        print("Verified actual Master preflight, pinned SSH bootstrap, container execution and idempotent rerun.", flush=True)
+    finally:
+        if vm.poll() is None:
+            vm.terminate()
+            try:
+                vm.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                vm.kill()
+                vm.wait(timeout=15)
+        # No serial log dumps: cloud-init receives a disposable password
+        # hash and host private key. The parent CI deletes the whole folder.
+
+
+if __name__ == "__main__":
+    main()
