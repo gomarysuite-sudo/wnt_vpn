@@ -13,10 +13,12 @@ on:
       - develop
     paths:
       - 'server-agent/**'
+      - 'control-server/**'
       - '.github/workflows/server-agent.yml'
   pull_request:
     paths:
       - 'server-agent/**'
+      - 'control-server/**'
       - '.github/workflows/server-agent.yml'
 permissions:
   contents: read
@@ -47,6 +49,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
+      - name: Install controller integration dependencies
+        run: pip install -r ../control-server/requirements-dev.txt
       - name: Install kernel lab tools
         run: |
           sudo apt-get update
@@ -58,4 +62,4 @@ jobs:
       - name: Test real encrypted traffic and signed peer removal
         run: |
           python_bin="$(command -v python)"
-          sudo -n unshare --net -- env WNT_TRAFFIC_LAB=1 "$python_bin" -m pytest -q -p no:cacheprovider tests/test_wireguard_traffic_lab.py
+          sudo -n unshare --net -- env WNT_TRAFFIC_LAB=1 PYTHONPATH="$PWD:$PWD/../control-server" "$python_bin" -m pytest -q -p no:cacheprovider tests/test_wireguard_traffic_lab.py
