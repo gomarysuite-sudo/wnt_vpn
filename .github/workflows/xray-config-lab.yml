@@ -38,3 +38,7 @@ jobs:
             --clear-groups --no-new-privs -- env GITHUB_ACTIONS=true \
             WNT_XRAY_CONFIG_LAB=1 WNT_HOST_NETNS="$host_ns" \
             "$python_bin" server-agent/xray-lab/config_check.py "$lab_dir/xray"
+          sudo -n unshare --net -- /bin/sh -eu -c '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs -- /usr/bin/env GITHUB_ACTIONS=true WNT_XRAY_CONFIG_LAB=1 WNT_HOST_NETNS="$3" "$4" server-agent/xray-lab/traffic_check.py "$5"
+          ' sh "$(id -u)" "$(id -g)" "$host_ns" "$python_bin" "$lab_dir/xray"
