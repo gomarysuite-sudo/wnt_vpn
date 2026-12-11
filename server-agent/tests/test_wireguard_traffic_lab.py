@@ -1,5 +1,6 @@
 """Opt-in real kernel traffic lab. No existing host network or remote endpoints."""
 import base64
+import hashlib
 import json
 import os
 import select
@@ -13,7 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from wnt_agent.core import AgentError, LocalInterface, apply_removal, canonical, verify_job
-from wnt_agent.lab_provision import apply_add
+from wnt_agent.lab_provision import apply_add, observe_add
 
 IP = "/usr/sbin/ip"
 WG = "/usr/bin/wg"
@@ -110,12 +111,28 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
         addition = sign({"version": 1, "intent_id": intent, "server_id": server,
                          "revision": 1, "action": "add", "public_key": public_b,
                          "allowed_ip": "198.51.100.2/32", "expires_at": now + 120})
+        node_signer = Ed25519PrivateKey.generate()
         assert not run(WG, "show", "labwg0", "peers")
+        with pytest.raises(AgentError, match="Expected peer not observed"):
+            observe_add(addition, signing_public, server, ledger, node_signer)
         assert apply_add(addition, signing_public, server, ledger) == "validated_only"
         assert not run(WG, "show", "labwg0", "peers")
         assert apply_add(addition, signing_public, server, ledger, execute=True) == "lab_peer_observed_only"
         with pytest.raises(AgentError):
             apply_add(addition, signing_public, server, ledger, execute=True)
+
+        with pytest.raises(AgentError, match="Separate laboratory node"):
+            observe_add(addition, signing_public, server, ledger, signer)
+        signed_observation = json.loads(observe_add(
+            addition, signing_public, server, ledger, node_signer))
+        observed = signed_observation["payload"]
+        node_signer.public_key().verify(base64.b64decode(signed_observation["signature"]),
+                                        canonical(observed))
+        assert observed["server_public_key"] == public_a
+        assert observed["public_key"] == public_b
+        assert observed["job_sha256"] == hashlib.sha256(addition).hexdigest()
+        assert observed["status"] == "lab_peer_observed_only"
+        assert observed["intent_id"] == intent
 
         # Real bidirectional ICMP. The client initiates the handshake because
         # the added server peer has no preconfigured endpoint.
@@ -138,6 +155,9 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
         with pytest.raises(AgentError, match="existing removal state"):
             apply_add(addition, signing_public, server, ledger, execute=True)
         assert not run(WG, "show", "labwg0", "peers")
+
+        with pytest.raises(AgentError, match="existing removal state"):
+            observe_add(addition, signing_public, server, ledger, node_signer)
 
         # The underlying link remains healthy; tunnel traffic fails in both
         # directions after revocation. No fallback route to the test peer.
