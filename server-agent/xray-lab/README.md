@@ -89,3 +89,30 @@ production use requires reviewed assets and a distribution/licensing review.
 Container traffic, host network policy, secret persistence, update/rollback,
 immutable release bundle and VPS deployment remain open. No real VPS is
 modified and no public proxy or image is published.
+
+
+## Containerized REALITY/Vision traffic
+
+The Docker workflow additionally runs the existing authenticated traffic
+scenario using two separate nonroot Xray containers for the server and
+client. An anchor container owns a network-none namespace, shared only
+by the test containers and host-side fixture harness. This is a shared
+loopback namespace, not a test of separate container bridge networks.
+The actual client and server processes run in distinct containers with
+read-only root filesystems, all capabilities dropped, no-new-privileges,
+resource limits and individual read-only disposable configuration mounts.
+No ports are published and no Docker socket or harness is mounted in a
+container. The host-side harness retains the CI runner's existing Docker
+permissions solely to manage the lab objects; it joins only the anchor's
+network namespace and verifies isolation before starting the scenario.
+
+The established local TLS 1.3 cover and HTTP sink fixtures verify exact
+response contents and independent sink arrivals for valid credentials,
+wrong VLESS UUID, wrong REALITY public key and valid credentials after
+the negative attempts. Cleanup identifies only this run's randomly
+labelled containers and exact local image. No external targets, real
+VPS, production configuration or published image are involved.
+
+Passing this gate would establish actual containerized local proxy
+traffic, not production routing, separate container network performance,
+UDP, TUN, DNS/IPv6 leak protection or automatic installation.
