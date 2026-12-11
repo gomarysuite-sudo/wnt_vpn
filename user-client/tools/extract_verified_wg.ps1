@@ -38,8 +38,10 @@ while ($null -ne ($row = $view.Fetch())) {
             Size = $row.IntegerData(4)
         }
     }
+    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($row)
 }
 $view.Close()
+[void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
 if ($fileRows.Count -ne 1 -or $fileRows[0].Id -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,71}$' -or
     $fileRows[0].Sequence -lt 1 -or $fileRows[0].Size -lt 4096 -or $fileRows[0].Size -gt 16777216) {
     throw 'Unexpected wg.exe File table entry'
@@ -51,6 +53,7 @@ $media = @()
 while ($null -ne ($row = $view.Fetch())) {
     # DiskId, LastSequence, DiskPrompt, Cabinet, VolumeLabel, Source.
     $media += [pscustomobject]@{ Last = $row.IntegerData(2); Cabinet = $row.StringData(4) }
+    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($row)
 }
 $view.Close()
 $candidate = @($media | Where-Object { $_.Last -ge $file.Sequence } | Sort-Object Last | Select-Object -First 1)
@@ -66,14 +69,14 @@ $cabName = $candidate[0].Cabinet.Substring(1)
 $cabDir = Join-Path $dir 'cab'
 $binDir = Join-Path $dir 'bin'
 New-Item -ItemType Directory -Path $cabDir, $binDir | Out-Null
-& $sevenZip e -spd -y "-o$cabDir" -- $msiPath $cabName
+& $sevenZip e -tCompound -spd -y "-o$cabDir" -- $msiPath $cabName
 if ($LASTEXITCODE -ne 0) { throw 'Read-only MSI cabinet extraction failed' }
 $cab = Join-Path $cabDir $cabName
 if (-not (Test-Path -LiteralPath $cab -PathType Leaf) -or
     @(Get-ChildItem -LiteralPath $cabDir -Force).Count -ne 1) {
     throw 'Unexpected MSI cabinet output'
 }
-& $sevenZip e -spd -y "-o$binDir" -- $cab $file.Id
+& $sevenZip e -tCab -spd -y "-o$binDir" -- $cab $file.Id
 if ($LASTEXITCODE -ne 0) { throw 'Read-only wg.exe extraction failed' }
 $extracted = Join-Path $binDir $file.Id
 if (-not (Test-Path -LiteralPath $extracted -PathType Leaf) -or
