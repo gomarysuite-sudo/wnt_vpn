@@ -16,8 +16,9 @@ def extract(archive, output):
     if (archive.is_symlink() or not archive.is_file()
             or archive.stat().st_size != ARCHIVE_SIZE):
         raise RuntimeError("Unexpected Xray archive size or type")
-    if hashlib.file_digest(archive.open("rb"), "sha256").hexdigest() != ARCHIVE_SHA256:
-        raise RuntimeError("Xray archive digest mismatch")
+    with archive.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != ARCHIVE_SHA256:
+            raise RuntimeError("Xray archive digest mismatch")
     with zipfile.ZipFile(archive) as package:
         members = [item for item in package.infolist() if item.filename == "xray"]
         if len(members) != 1:
