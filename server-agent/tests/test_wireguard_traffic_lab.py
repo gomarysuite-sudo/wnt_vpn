@@ -12,7 +12,8 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from wnt_agent.core import LocalInterface, apply_removal, canonical, verify_job
+from wnt_agent.core import AgentError, LocalInterface, apply_removal, canonical, verify_job
+from wnt_agent.lab_provision import apply_add
 
 IP = "/usr/sbin/ip"
 WG = "/usr/bin/wg"
@@ -84,9 +85,7 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
         run(IP, "link", "add", "labwg1", "type", "wireguard", prefix=peer)
 
         run(WG, "setconf", "labwg0", "/dev/stdin", data=(
-            "[Interface]\nPrivateKey = " + private_a + "\nListenPort = 51820\n"
-            "[Peer]\nPublicKey = " + public_b +
-            "\nAllowedIPs = 198.51.100.2/32\nEndpoint = 192.0.2.2:51821\n"))
+            "[Interface]\nPrivateKey = " + private_a + "\nListenPort = 51820\n"))
         run(WG, "setconf", "labwg1", "/dev/stdin", prefix=peer, data=(
             "[Interface]\nPrivateKey = " + private_b + "\nListenPort = 51821\n"
             "[Peer]\nPublicKey = " + public_a +
@@ -96,29 +95,48 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
         run(IP, "link", "set", "labwg0", "up")
         run(IP, "link", "set", "labwg1", "up", prefix=peer)
 
-        # Real bidirectional ICMP via kernel WireGuard, not a mock runner.
-        run(PING, "-n", "-c", "3", "-W", "3", "198.51.100.2")
+        server = str(uuid4())
+        intent = str(uuid4())
+        signer = Ed25519PrivateKey.generate()
+        now = int(time.time())
+        signing_public = signer.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        ledger = tmp_path / "traffic-state.sqlite"
+
+        def sign(payload):
+            return json.dumps({"payload": payload, "signature": base64.b64encode(
+                signer.sign(canonical(payload))).decode("ascii")}).encode()
+
+        addition = sign({"version": 1, "intent_id": intent, "server_id": server,
+                         "revision": 1, "action": "add", "public_key": public_b,
+                         "allowed_ip": "198.51.100.2/32", "expires_at": now + 120})
+        assert not run(WG, "show", "labwg0", "peers")
+        assert apply_add(addition, signing_public, server, ledger) == "validated_only"
+        assert not run(WG, "show", "labwg0", "peers")
+        assert apply_add(addition, signing_public, server, ledger, execute=True) == "lab_peer_observed_only"
+        with pytest.raises(AgentError):
+            apply_add(addition, signing_public, server, ledger, execute=True)
+
+        # Real bidirectional ICMP. The client initiates the handshake because
+        # the added server peer has no preconfigured endpoint.
         run(PING, "-n", "-c", "3", "-W", "3", "198.51.100.1", prefix=peer)
+        run(PING, "-n", "-c", "3", "-W", "3", "198.51.100.2")
         for iface, prefix in (("labwg0", ()), ("labwg1", peer)):
             handshake = run(WG, "show", iface, "latest-handshakes", prefix=prefix).split()
             transfer = run(WG, "show", iface, "transfer", prefix=prefix).split()
             assert len(handshake) == 2 and int(handshake[1]) > 0
             assert len(transfer) == 3 and int(transfer[1]) > 0 and int(transfer[2]) > 0
 
-        server = str(uuid4())
-        signer = Ed25519PrivateKey.generate()
-        now = int(time.time())
-        payload = {"version": 1, "intent_id": str(uuid4()), "server_id": server,
-                   "revision": 1, "action": "remove", "public_key": public_b,
-                   "expires_at": now + 120}
-        envelope = {"payload": payload, "signature": base64.b64encode(
-            signer.sign(canonical(payload))).decode("ascii")}
-        signing_public = signer.public_key().public_bytes(
-            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
-        job = verify_job(json.dumps(envelope).encode(), signing_public, now=now)
+        removal = sign({"version": 1, "intent_id": intent, "server_id": server,
+                        "revision": 2, "action": "remove", "public_key": public_b,
+                        "expires_at": now + 120})
+        job = verify_job(removal, signing_public)
         result = apply_removal(job, {server: LocalInterface("labwg0", WG)},
-                               tmp_path / "traffic-state.sqlite", execute=True)
+                               ledger, execute=True)
         assert result["status"] == "removed_from_live_interface"
+        assert not run(WG, "show", "labwg0", "peers")
+        with pytest.raises(AgentError, match="existing removal state"):
+            apply_add(addition, signing_public, server, ledger, execute=True)
         assert not run(WG, "show", "labwg0", "peers")
 
         # The underlying link remains healthy; tunnel traffic fails in both
