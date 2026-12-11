@@ -431,3 +431,26 @@ Run from server-agent. This tests live IPv4 traffic and revocation on
 Linux only. It does not test Windows, Android, DNS, IPv6 leakage,
 production Kill Switch, persistent configuration reloads or external
 connectivity. No production host, route, key or service is used.
+
+
+## Signed addition in the disposable traffic lab
+
+The fixed-topology kernel traffic test now starts with an empty server
+peer list. It verifies a test Ed25519-signed addition bound to the lab
+server, intent, revision 1, public key, fixed documentation-range
+address and short expiry. Dry run must leave the peer list empty.
+Explicit lab execution adds only that one peer; the client initiates
+the handshake, and the test checks real bidirectional traffic.
+A signed removal at revision 2 must stop traffic, and replaying the
+original addition with the existing removal ledger must be rejected.
+
+This is not a general-purpose provisioning agent. The addition helper
+requires an explicitly opted-in, isolated network namespace with the
+fixed lab interface names, no default route, no existing peers, and a
+trusted, serialized lab caller. No arbitrary routes, remote transport,
+persistent installation, production signing key, controller issuance
+endpoint, or client configuration is enabled. The absence of a local
+ledger is not a production anti-replay guarantee. Production provisioning
+requires authenticated allocation, transactional state, durable replay
+protection, and verification of the applied peer before configuration
+issuance.
