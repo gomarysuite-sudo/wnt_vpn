@@ -1,5 +1,6 @@
 import socket
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -65,7 +66,14 @@ class PreflightTests(unittest.TestCase):
                     channel.sendall(RESPONSE)
                     channel.send_exit_status(0)
                     channel.shutdown_write()
-                    channel.close()
+                    # Wait for the client to consume output and exit status and
+                    # close its channel. Closing the TCP transport immediately
+                    # can discard queued SSH packets on Linux.
+                    deadline = time.monotonic() + 10
+                    while not channel.closed and transport.is_active():
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("Client did not close SSH channel")
+                        time.sleep(0.02)
             except (OSError, EOFError, paramiko.SSHException):
                 # Host-key rejection can close during initial negotiation.
                 if self.server.auth_attempts:
