@@ -90,3 +90,32 @@ probe packets merely to infer success. Probe timeouts, concurrency and
 cancellation must be bounded. Actual native probes and trusted profile
 issuance remain separate implementation gates. The tests use synthetic
 observations solely to verify policy, not to assert protocol availability.
+
+
+## Isolated WireGuard protocol-health integration
+
+The Linux kernel traffic laboratory now executes a client-side health
+adapter in the existing disposable client network namespace. The adapter
+requires explicit laboratory approval, root outside PID 1's network
+namespace, the exact three lab interfaces, no IPv4/IPv6 default route,
+the expected direct route to 198.51.100.1, the expected peer public key
+and the exact /32 allowed IP. It runs three bounded ICMP probes over
+labwg1, reads actual RTT, and requires at least two successful samples,
+a nonzero recent handshake and increasing receive/transmit counters for
+the expected peer. A cached handshake or static counter is insufficient.
+
+The existing disposable controller/agent integration test passes the
+observations through the client ranking policy before and after signed
+peer removal. The peer must no longer receive a verified recommendation
+after removal even with a deliberately stale grant list. A fresh revoked
+grant list also excludes it. The underlying link is checked separately.
+No public endpoints or production credentials are used.
+
+This is Linux laboratory evidence only, not a released Windows or Android
+adapter. Ephemeral profile version IDs and the isolated topology are
+provided by the test harness; the production authenticated profile
+registry, controlled probe endpoint, session binding, actual platform
+routing/kill-switch enforcement and multi-protocol comparisons are
+still required. The laboratory authenticated-probe measurement denotes
+ICMP RTT carried over this verified WireGuard path, not a universally
+comparable measure of all VPN protocols.
