@@ -141,9 +141,11 @@ def probe(host, port, username, password, expected_fingerprint, *, confirmed=Fal
     finally:
         if watchdog is not None:
             watchdog.cancel()
-        if channel is not None:
-            channel.close()
-        if transport is not None:
-            transport.close()
-        if sock is not None:
-            sock.close()
+        # A peer may close immediately after delivering a valid exit status.
+        # Cleanup must not mask the validated result or the original failure.
+        for resource in (channel, transport, sock):
+            if resource is not None:
+                try:
+                    resource.close()
+                except (OSError, EOFError, paramiko.SSHException):
+                    pass
