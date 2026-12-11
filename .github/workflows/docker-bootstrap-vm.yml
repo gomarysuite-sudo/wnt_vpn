@@ -1,0 +1,71 @@
+name: Docker bootstrap clean VM
+on:
+  pull_request:
+    paths:
+      - 'master-client/docker-bootstrap-lab/**'
+      - '.github/workflows/docker-bootstrap-vm.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'master-client/docker-bootstrap-lab/**'
+      - '.github/workflows/docker-bootstrap-vm.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install VM harness tools only on disposable CI runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils ubuntu-cloudimage-keyring
+      - name: Verify signed image, create guest and test actual fresh Docker installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab="$(mktemp -d "$RUNNER_TEMP/wnt-docker-vm.XXXXXXXX")"
+          trap 'rm -rf -- "$lab"' EXIT
+          base=https://cloud-images.ubuntu.com/noble/current
+          image=noble-server-cloudimg-amd64.img
+          for name in SHA256SUMS SHA256SUMS.gpg "$image"; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 20 --max-time 300 --max-filesize 2147483648 \
+              "$base/$name" --output "$lab/$name"
+          done
+          gpgv --keyring /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg "$lab/SHA256SUMS.gpg" "$lab/SHA256SUMS"
+          awk -v file="$image" '$2==file || $2=="*"file {print}' "$lab/SHA256SUMS" > "$lab/image.sum"
+          test "$(wc -l < "$lab/image.sum")" = 1
+          (cd "$lab" && sha256sum --strict -c image.sum)
+          qemu-img info --output=json "$lab/$image" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["format"]=="qcow2" and not v.get("backing-filename")'
+          qemu-img create -f qcow2 -F qcow2 -b "$lab/$image" "$lab/guest.qcow2" 16G
+          nonce="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+          python3 master-client/docker-bootstrap-lab/make-seed.py "$lab" "$nonce"
+          cloud-localds "$lab/seed.img" "$lab/user-data" "$lab/meta-data"
+          acceleration=(-accel tcg,thread=multi -cpu max)
+          if test -r /dev/kvm && test -w /dev/kvm; then
+            acceleration=(-accel kvm -cpu host)
+          fi
+          vm_status=0
+          timeout --kill-after=15s 28m qemu-system-x86_64 "${acceleration[@]}" -m 4096 -smp 2 \
+            -display none -monitor none -serial "file:$lab/serial.log" -serial "file:$lab/bootstrap.log" -no-reboot \
+            -drive "file=$lab/guest.qcow2,if=virtio,format=qcow2" \
+            -drive "file=$lab/seed.img,if=virtio,format=raw,readonly=on" \
+            -netdev user,id=guestnet -device virtio-net-pci,netdev=guestnet || vm_status=$?
+          if [ "$vm_status" -ne 0 ] || ! tr -d '\r' < "$lab/bootstrap.log" | grep -Fx "WNT_DOCKER_BOOTSTRAP_OK:$nonce"; then
+            echo "Guest bootstrap failed; QEMU exit: $vm_status"
+            if [ -f "$lab/bootstrap.log" ]; then
+              echo "Guest installer diagnostic log:"
+              tr -cd '\11\12\15\40-\176' < "$lab/bootstrap.log" | tr -d '\r' | tail -n 100 | cut -c 1-400 | sed 's/^/installer: /'
+            fi
+            if [ -f "$lab/serial.log" ]; then
+              # Disposable VM only: bounded diagnostic tail; no artifacts or credentials.
+              tr -cd '\11\12\15\40-\176' < "$lab/serial.log" | tr -d '\r' | tail -n 40 | cut -c 1-400 | sed 's/^/guest: /'
+            fi
+            exit 1
+          fi
+          echo "Verified clean VM Docker installation, idempotent rerun and isolated container execution."
