@@ -731,11 +731,60 @@ def test_lab_add_issuer_checks_live_controller_intent(env, monkeypatch):
     assert payload["allowed_ip"] == "198.51.100.2/32"
     assert c.get("/v1/admin/peer-intents", headers=admin).json()[0]["applied"] is False
 
+    # Synthetic protocol test fixture only: exercises the offline verifier,
+    # never imports a receipt or marks a real peer applied. Actual kernel
+    # observation generation is exercised in the server-agent traffic lab.
+    import base64
+    import hashlib
+    import json
+    from wnt_control.lab_provision import verify_lab_observation
+    from wnt_control.node_identity import enroll_node_identity
+    from wnt_agent.core import canonical
+
+    node = Ed25519PrivateKey.generate()
+    node_public = node.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    observed_at = payload["expires_at"] - 120
+    fixture = {
+        "version": 1, "kind": "lab_peer_add_observation",
+        "status": "lab_peer_observed_only", "intent_id": intent_id,
+        "server_id": server_id, "revision": 1, "public_key": payload["public_key"],
+        "allowed_ip": "198.51.100.2/32", "server_public_key": _test_public_key(21),
+        "job_sha256": hashlib.sha256(envelope).hexdigest(),
+        "observed_at": observed_at, "expires_at": observed_at + 60,
+    }
+
+    def signed_fixture(value, key=node):
+        return canonical({"payload": value, "signature": base64.b64encode(
+            key.sign(canonical(value))).decode("ascii")})
+
+    def check(receipt):
+        return verify_lab_observation(db, envelope, receipt, public, **options)
+
+    with pytest.raises(LabIssuanceError, match="Trusted laboratory node"):
+        check(signed_fixture(fixture))
+    enroll_node_identity(db, server_id, node_public)
+    assert check(signed_fixture(fixture))["server_public_key"] == _test_public_key(21)
+    with pytest.raises(LabIssuanceError):
+        check(signed_fixture(fixture, signer))
+    for changes in ({"job_sha256": "0" * 64}, {"revision": True},
+                    {"allowed_ip": "0.0.0.0/0"}, {"server_public_key": payload["public_key"]},
+                    {"observed_at": observed_at - 120, "expires_at": observed_at - 60}):
+        with pytest.raises(LabIssuanceError):
+            check(signed_fixture({**fixture, **changes}))
+    tampered = json.loads(signed_fixture(fixture))
+    tampered["payload"]["server_public_key"] = _test_public_key(22)
+    with pytest.raises(LabIssuanceError):
+        check(canonical(tampered))
+    assert c.get("/v1/admin/peer-intents", headers=admin).json()[0]["applied"] is False
+
     # Revocation must prevent issuing a fresh addition; the old envelope
     # remains a short-lived snapshot and requires the lab replay guard.
     assert c.delete(grant, headers=admin).status_code == 204
     with pytest.raises(LabIssuanceError):
         issue_lab_add(db, signer, **options)
+    with pytest.raises(LabIssuanceError):
+        check(signed_fixture(fixture))
     assert c.put(grant, headers=admin).status_code == 204
     with pytest.raises(LabIssuanceError):
         issue_lab_add(db, signer, **options)

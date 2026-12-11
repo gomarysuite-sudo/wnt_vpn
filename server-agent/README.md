@@ -454,3 +454,13 @@ ledger is not a production anti-replay guarantee. Production provisioning
 requires authenticated allocation, transactional state, durable replay
 protection, and verification of the applied peer before configuration
 issuance.
+
+### Signed lab observation
+
+After the fixed lab addition, the agent can read the actual peer AllowedIPs,
+server public key and listen port and sign a short-lived observation using a
+separate ephemeral node identity. The receipt is bound to the exact signed
+job bytes by SHA-256. No caller-supplied result, private interface key or
+traffic contents are included. Observation before addition or after removal
+is rejected. The kernel traffic test verifies the signature and actual keys.
+This observation is not proof of traffic, persistence or continued availability.
