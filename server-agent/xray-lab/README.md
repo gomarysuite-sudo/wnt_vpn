@@ -57,3 +57,35 @@ Windows/Android engine integration. It does not configure or install
 anything on a real VPS. The cover fixture is local and is not a
 production certificate or a recommended external target. Successful
 traffic must be confirmed by CI before claiming this gate has passed.
+
+
+## Minimal Docker image lifecycle laboratory
+
+A separate mandatory CI workflow builds a scratch image from only the
+verified Linux amd64 executable and Dockerfile, with no build-time network,
+shell, package manager or embedded configuration. The executable is read-only
+and runs as UID/GID 65532. Every laboratory container uses network none,
+read-only root filesystem, all capabilities dropped, no-new-privileges,
+no restart policy, a 256 MiB memory limit and a 64 PID limit. No host ports,
+Docker socket, privileged mode or host filesystem directory mounts are used.
+Only one disposable configuration file is mounted read-only where needed.
+The containing temporary directory is private; its lab-only file is readable
+by the unprivileged container. Generated keys and configuration output are
+not printed or stored in an image layer; Docker logging is disabled.
+
+CI verifies the image and runtime settings, runs the actual version and
+X25519 commands in the container, accepts a valid RAW/REALITY/Vision server
+configuration and rejects malformed JSON. It then starts the server with a
+blackhole outbound, checks the actual isolated namespace and loopback TCP
+listener, stops and starts the same container and verifies readiness again.
+Cleanup targets only the containers and image tag created by this invocation.
+The image ID and executable SHA-256 are recorded for this run, not published
+as release artifacts.
+
+This is a lifecycle and isolation test, not a production container or proof
+of REALITY traffic inside Docker. The earlier namespace traffic test remains
+mandatory and separate. The scratch image has no CA bundle or geo datasets;
+production use requires reviewed assets and a distribution/licensing review.
+Container traffic, host network policy, secret persistence, update/rollback,
+immutable release bundle and VPS deployment remain open. No real VPS is
+modified and no public proxy or image is published.
