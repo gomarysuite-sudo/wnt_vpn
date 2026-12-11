@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <!-- Engine packaging laboratory: intentionally no startable VPN service. -->
+        <service android:name="com.wireguard.android.backend.GoBackend$VpnService"
+            tools:node="remove" />
+    </application>
+</manifest>
