@@ -137,3 +137,21 @@ Run from control-server after installing requirements-dev.txt:
     PYTHONPATH=../server-agent python -m pytest -q -k master_real_controller_workflow
 
 The Control Server CI path filters include Master and server-agent changes.
+
+
+## Automatic deployment: SSH preflight
+
+Install the optional Master SSH dependency with
+`python -m pip install -r requirements-ssh.txt`. From the authenticated
+Servers screen choose Automatic deployment: SSH preflight. Enter an
+explicit IP, SSH login/password, port (22 by default) and independently
+verified SSH host key SHA256 fingerprint. The Master rechecks its admin
+session and opens direct SSH; the password is not sent until the host
+key matches. A single fixed read-only command checks OS, architecture,
+root/noninteractive sudo, apt availability and Docker CLI presence.
+Credentials are not submitted to the controller or persisted. The
+password is cleared from the dialog after entry; memory erasure is
+not guaranteed. No catalog entry or installed container results.
+CI exercises encrypted loopback SSH against a fixture on Windows
+and Linux. Real package/container installation is the next gated
+milestone described in ../docs/server-provisioning.md.
