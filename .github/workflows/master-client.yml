@@ -28,6 +28,11 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements-ssh.txt
       - run: python -m unittest discover -s tests -v
+      - name: Exercise actual read-only Linux host inventory
+        if: runner.os == 'Linux'
+        env:
+          WNT_HOST_INVENTORY_LAB: '1'
+        run: python -m unittest discover -s tests -p test_host_inventory.py -v
       - run: python -m wnt_master --help
       - name: Install Linux graphical test environment
         if: runner.os == 'Linux'
