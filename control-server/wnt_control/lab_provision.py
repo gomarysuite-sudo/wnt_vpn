@@ -4,16 +4,21 @@ This is not a production issuer or an HTTP endpoint. The caller must supply
 a disposable controller database and an ephemeral laboratory signing key.
 """
 import base64
+import hashlib
+import hmac
 import json
 import os
 import time
 from uuid import UUID
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from .db import Device, Grant, PeerIntent, Server, User
+from .agent_receipts import ReceiptError, _decode_b64, _unique_pairs, _invalid_constant
+from .db import Device, Grant, NodeIdentity, PeerIntent, Server, User
 from .schemas import PeerRegistration
 
 LAB_ENDPOINT = "192.0.2.1"
@@ -103,3 +108,79 @@ def _authorized_payload(s, intent_id, expected_server_id, expected_account_id):
         "public_key": key,
         "allowed_ip": LAB_ADDRESS,
     }
+
+
+def _signed_payload(blob, pem):
+    if not isinstance(blob, bytes) or not 1 <= len(blob) <= 16384:
+        raise LabIssuanceError("Invalid signed laboratory document size")
+    try:
+        envelope = json.loads(blob.decode("utf-8"), object_pairs_hook=_unique_pairs,
+                              parse_constant=_invalid_constant)
+        if (not isinstance(envelope, dict) or set(envelope) != {"payload", "signature"}
+                or not isinstance(envelope["payload"], dict)):
+            raise ValueError()
+        key = serialization.load_pem_public_key(pem)
+        if not isinstance(key, Ed25519PublicKey):
+            raise ValueError()
+        key.verify(_decode_b64(envelope["signature"], 64), _canonical(envelope["payload"]))
+        return envelope["payload"], key
+    except (ValueError, TypeError, UnicodeError, InvalidSignature, ReceiptError):
+        raise LabIssuanceError("Invalid signed laboratory document") from None
+
+
+def verify_lab_observation(db, job, observation, controller_pem, *,
+                           intent_id, expected_server_id, expected_account_id,
+                           confirmed=False):
+    """Check a short-lived live observation, without persisting or issuing a config.
+
+    The caller must supply the independently trusted laboratory controller
+    key. The node key is taken only from the existing pinned registry.
+    The laboratory caller serializes all operations; this check is not an
+    authorization lease or a guarantee of continued availability.
+    """
+    if os.environ.get("WNT_CONTROLLER_PROVISION_LAB") != "1" or confirmed is not True:
+        raise LabIssuanceError("Explicit laboratory observation check required")
+    intent_id = _identifier(intent_id)
+    expected_server_id = _identifier(expected_server_id)
+    expected_account_id = _identifier(expected_account_id)
+    payload, controller_key = _signed_payload(job, controller_pem)
+    with db.session.begin() as s:
+        expected = _authorized_payload(s, intent_id, expected_server_id, expected_account_id)
+        now = int(time.time())
+        expiry = payload.get("expires_at")
+        if (type(expiry) is not int or not now <= expiry <= now + LAB_TTL_SECONDS
+                or _canonical(payload) != _canonical({**expected, "expires_at": expiry})):
+            raise LabIssuanceError("Stale or mismatched laboratory addition")
+        identity = s.get(NodeIdentity, expected_server_id)
+        if identity is None or identity.enabled is not True:
+            raise LabIssuanceError("Trusted laboratory node identity required")
+        receipt, node_key = _signed_payload(observation, identity.public_key_pem.encode("ascii"))
+        raw = lambda key: key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        if hmac.compare_digest(raw(controller_key), raw(node_key)):
+            raise LabIssuanceError("Separate laboratory node identity required")
+        observed = receipt.get("observed_at")
+        receipt_expiry = receipt.get("expires_at")
+        server_key = receipt.get("server_public_key")
+        if (type(observed) is not int or type(receipt_expiry) is not int
+                or not observed <= now <= receipt_expiry
+                or receipt_expiry != min(observed + 60, expiry)
+                or observed < expiry - LAB_TTL_SECONDS):
+            raise LabIssuanceError("Stale laboratory observation")
+        try:
+            server_key = PeerRegistration(public_key=server_key).public_key
+        except ValidationError:
+            raise LabIssuanceError("Invalid observed laboratory server key") from None
+        expected_receipt = {
+            "version": 1, "kind": "lab_peer_add_observation",
+            "status": "lab_peer_observed_only", "intent_id": intent_id,
+            "server_id": expected_server_id, "revision": 1,
+            "public_key": expected["public_key"], "allowed_ip": LAB_ADDRESS,
+            "server_public_key": server_key, "job_sha256": hashlib.sha256(job).hexdigest(),
+            "observed_at": observed, "expires_at": receipt_expiry,
+        }
+        if (server_key == expected["public_key"]
+                or _canonical(receipt) != _canonical(expected_receipt)):
+            raise LabIssuanceError("Observation does not match laboratory addition")
+        return {"intent_id": intent_id, "server_id": expected_server_id,
+                "status": "lab_peer_observed_only",
+                "server_public_key": server_key, "observed_at": observed}
