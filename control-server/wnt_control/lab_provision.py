@@ -184,3 +184,28 @@ def verify_lab_observation(db, job, observation, controller_pem, *,
         return {"intent_id": intent_id, "server_id": expected_server_id,
                 "status": "lab_peer_observed_only",
                 "server_public_key": server_key, "observed_at": observed}
+
+
+def lab_client_parameters(db, job, observation, controller_pem, *,
+                          intent_id, expected_server_id, expected_account_id,
+                          confirmed=False):
+    """Return public parameters for the fixed isolated IPv4 lab only.
+
+    Reverify both signed documents and current authorization on every call.
+    Never accept arbitrary endpoint, routing directives or a private key.
+    No internet/default route, DNS, production configuration or lease.
+    """
+    observed = verify_lab_observation(
+        db, job, observation, controller_pem, intent_id=intent_id,
+        expected_server_id=expected_server_id,
+        expected_account_id=expected_account_id, confirmed=confirmed)
+    return {
+        "kind": "wireguard_isolated_lab_v1",
+        "intent_id": observed["intent_id"],
+        "server_id": observed["server_id"],
+        "server_public_key": observed["server_public_key"],
+        "endpoint": LAB_ENDPOINT,
+        "port": LAB_PORT,
+        "client_address": LAB_ADDRESS,
+        "allowed_ip": "198.51.100.1/32",
+    }

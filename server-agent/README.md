@@ -464,3 +464,25 @@ job bytes by SHA-256. No caller-supplied result, private interface key or
 traffic contents are included. Observation before addition or after removal
 is rejected. The kernel traffic test verifies the signature and actual keys.
 This observation is not proof of traffic, persistence or continued availability.
+
+
+### Controller-to-kernel end-to-end laboratory
+
+The required isolated traffic CI test now creates a disposable SQLite
+controller via its actual FastAPI routes (in-process TestClient), with
+an MFA administrator, regular user, grant, device and registered
+WireGuard public key. The controller signs the real registration.
+The agent adds the peer and signs the observed kernel state using a
+separate pinned node key. The controller verifies both documents and
+returns fixed public laboratory parameters. The client kernel interface
+consumes those parameters and its locally generated private key, then
+the test checks actual bidirectional traffic. Revoking the grant must
+deny fresh parameter issuance, and a test-signed removal matching the
+controller's new revision must terminate the tunnel traffic.
+
+Only documentation-range IPv4 addresses in two isolated namespaces
+are used. There is no default route, DNS, production configuration,
+HTTP delivery endpoint, automatic job dispatch, or Windows/Android
+tunnel execution. TestClient exercises real API handlers, not a TLS
+network connection. Removal signing is still performed by the lab
+harness. All operations remain serialized and disposable.
