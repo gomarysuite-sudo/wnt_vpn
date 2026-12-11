@@ -30,8 +30,8 @@ def execute(port, password, fingerprint, *, confirmed=False):
             or os.environ.get("RUNNER_OS") != "Linux"
             or os.environ.get("WNT_SSH_BOOTSTRAP_LAB") != "1"
             or confirmed is not True or type(port) is not int or not 1 <= port <= 65535
-            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", password)
-            or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint)):
+            or not isinstance(password, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", password)
+            or not isinstance(fingerprint, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint)):
         raise ApiError("Explicit disposable SSH laboratory approval required")
     sock = transport = channel = watchdog = None
     try:
@@ -202,8 +202,14 @@ def main():
             except subprocess.TimeoutExpired:
                 vm.kill()
                 vm.wait(timeout=15)
-        # No serial log dumps: cloud-init receives a disposable password
-        # hash and host private key. The parent CI deletes the whole folder.
+        # Only known stage labels may be printed. Never dump raw serial or
+        # cloud-init logs: seed contains a disposable password hash and host
+        # private key. The parent CI deletes the whole folder.
+        log = folder / "bootstrap.log"
+        if log.is_file():
+            stages = re.findall(rb"(?m)^WNT_SSH_STAGE:(bootstrap|container-test)\\r?$",
+                                log.read_bytes()[-1048576:])
+            print("Guest SSH stages:", ", ".join(x.decode("ascii") for x in stages), flush=True)
 
 
 if __name__ == "__main__":
