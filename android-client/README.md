@@ -1,14 +1,14 @@
 # WNT VPN User for Android — development foundation
 
 Separate native Kotlin app. Development application ID: com.wntvpn.user
-(provisional); Android API 26 minimum, compile/target 35 for this test
-baseline, JDK 17, AGP 8.7.3, Kotlin 2.0.21, Gradle 8.9.
+(provisional); Android API 26 minimum, compile 36 / target 35 for this test
+baseline, JDK 17, AGP 8.10.1, Kotlin 2.0.21, Gradle 8.11.1.
 
-Open this directory in Android Studio or use an installed Gradle 8.9:
+Open this directory in Android Studio or use an installed Gradle 8.11.1:
 
     gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
-Requires Android SDK platform 35 and build-tools. CI builds a debug APK
+Requires Android SDK platform 36 and build-tools 35.0.0. CI builds a debug APK
 and runs JVM tests; it does not publish an artifact or release.
 
 Configure a trusted HTTPS controller origin manually. The app verifies
@@ -21,9 +21,37 @@ analytics, advertising or background monitoring. On Activity destruction
 the client attempts logout, but process termination can leave a session
 valid until controller expiry.
 
-This is not a VPN tunnel app yet: no VpnService, credentials, routing,
-Kill Switch, engine or release signature. The displayed catalog is
+This is not a VPN tunnel app yet: no enabled VpnService, credentials, routing,
+Kill Switch, working tunnel or release signature. The displayed catalog is
 authorization data, never proof of connectivity. Unit tests use fake
 transport, not an actual Android device or TLS connection. Device testing,
 verified engine integration, consent UI and secure Android key custody
 remain gates. Do not distribute or submit this development APK to Play.
+
+
+## Debug-only upstream WireGuard engine gate
+
+The debug variant resolves the official Maven Central dependency
+`com.wireguard.android:tunnel:1.0.20260102`, with Java core-library
+desugaring enabled. The compile SDK and supported AGP/Gradle versions
+are updated; target SDK and minimum Android version are unchanged.
+
+The laboratory key adapter uses the upstream KeyPair implementation.
+JVM tests exercise an RFC 7748 public test vector, disposable generation
+and disposal. The debug APK packaging gate requires ELF libwg-go.so
+entries for arm64-v8a and x86_64. The upstream VpnService declaration
+is deliberately removed from the debug merged manifest and checked in
+CI. Release builds do not depend on this debug-only engine.
+
+These tests do not load or execute the native library on Android, start
+a VPN, provision a server, persist keys, or validate real traffic.
+No credentials are generated for deployment. Source/binary provenance
+and license review, verified controller-issued configuration, Android
+key custody, service lifecycle, consent, real-device traffic and leak
+tests remain necessary before enabling the service or distributing APKs.
+
+References:
+- https://git.zx2c4.com/wireguard-android/about/
+- https://central.sonatype.com/artifact/com.wireguard.android/tunnel/1.0.20260102
+- https://developer.android.com/build/releases/agp-8-10-0-release-notes
+- https://www.rfc-editor.org/rfc/rfc7748

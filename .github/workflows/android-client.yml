@@ -28,12 +28,20 @@ jobs:
         run: |
           test -n "$ANDROID_HOME"
           test -d "$ANDROID_HOME"
-          if ! test -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"; then
-            sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          if ! test -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"; then
+            sdkmanager "platforms;android-36" "build-tools;35.0.0"
           fi
-          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.11.1'
       - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Verify native engine packaging and absent VPN service
+        run: |
+          python3 scripts/check_wireguard_apk.py app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree app/build/outputs/apk/debug/app-debug.apk AndroidManifest.xml > "$RUNNER_TEMP/wnt-manifest.txt"
+          if grep -F 'android.net.VpnService' "$RUNNER_TEMP/wnt-manifest.txt"; then
+            echo 'Unexpected enabled VPN entry point in engine-only lab build'
+            exit 1
+          fi
