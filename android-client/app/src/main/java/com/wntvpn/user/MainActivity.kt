@@ -29,7 +29,7 @@ class MainActivity : Activity() {
     private var deviceOffset = 0
     private val controls = mutableListOf<View>()
     private val accent = Color.rgb(255, 146, 46)
-    private val background = Color.rgb(23, 25, 29)
+    private val backgroundColorValue = Color.rgb(23, 25, 29)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,7 +38,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
-            setBackgroundColor(background)
+            setBackgroundColor(backgroundColorValue)
             fitsSystemWindows = true
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
