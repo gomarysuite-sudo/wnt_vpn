@@ -7,7 +7,7 @@ cannot establish that a VPN is working by themselves.
 from dataclasses import dataclass
 
 from .api import ApiError, identifier
-from .latency_selection import MAX_NODES, MAX_AGE_MS, _generation, recommend
+from .latency_selection import MAX_NODES, MAX_AGE_MS, Measurement, Recommendation, _generation, recommend
 
 PROTOCOLS = frozenset({"wireguard", "amneziawg", "vless", "openvpn",
                        "openvpn-cloak", "openvpn-shadowsocks", "ikev2"})
@@ -34,10 +34,16 @@ class ProtocolObservation:
 
 
 @dataclass(frozen=True)
+class ProfileLatency:
+    profile: ProfileIdentity
+    measurement: Measurement
+
+
+@dataclass(frozen=True)
 class ProtocolReview:
     # Rows retain profile identity, not only the node's geographical location.
     statuses: tuple
-    recommendation: object
+    recommendation: Recommendation
 
 
 def _validate_profile(profile):
@@ -64,6 +70,8 @@ def review_protocols(eligible_profiles, observations, measurements, *,
             or len(eligible_profiles) > MAX_NODES
             or not isinstance(observations, (list, tuple))
             or len(observations) > MAX_NODES
+            or not isinstance(measurements, (list, tuple))
+            or len(measurements) > MAX_NODES
             or not _generation(network_generation)
             or type(now_ms) is not int or now_ms < 0):
         raise ApiError("Invalid protocol review context")
@@ -101,7 +109,18 @@ def review_protocols(eligible_profiles, observations, measurements, *,
     # for the verified ranking; the ordinary reachability ranking is separate.
     if method != "authenticated_probe":
         raise ApiError("Verified protocol ranking requires authenticated probe samples")
-    ranking = recommend(verified, measurements, method=method,
+    bound_samples = []
+    latency_seen = set()
+    for item in measurements:
+        if not isinstance(item, ProfileLatency) or not isinstance(item.measurement, Measurement):
+            raise ApiError("Invalid profile latency")
+        profile = _validate_profile(item.profile)
+        if profile in latency_seen or item.measurement.server_id != profile.server_id:
+            raise ApiError("Invalid or duplicate profile latency")
+        latency_seen.add(profile)
+        if profiles.get(profile.server_id) == profile:
+            bound_samples.append(item.measurement)
+    ranking = recommend(verified, bound_samples, method=method,
                         network_generation=network_generation, now_ms=now_ms)
     return ProtocolReview(tuple((profiles[key], statuses[key])
                                 for key in sorted(profiles)), ranking)
