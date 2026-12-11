@@ -681,3 +681,93 @@ def test_separate_user_client_against_controller(local_controller, monkeypatch):
     finally:
         user.logout()
         master.logout()
+
+
+def test_lab_add_issuer_checks_live_controller_intent(env, monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from wnt_agent.lab_provision import verify_add
+    from wnt_control.lab_provision import issue_lab_add, LabIssuanceError
+
+    c, db = env
+    admin = login(c)
+    alice, alice_headers = add_user(c, admin, "alice")
+    bob, bob_headers = add_user(c, admin, "bob")
+    server = c.post("/v1/admin/servers", headers=admin, json={
+        "name": "Disposable Lab", "region": "LAB", "endpoint": "192.0.2.1",
+        "port": 51820, "protocol": "wireguard",
+    })
+    assert server.status_code == 201
+    server_id = server.json()["id"]
+    grant = f"/v1/admin/users/{alice}/servers/{server_id}"
+    assert c.put(grant, headers=admin).status_code == 204
+    device = c.post("/v1/devices", headers=alice_headers, json={"platform": "windows"})
+    assert device.status_code == 201
+    device_id = device.json()["id"]
+    registration = c.post(f"/v1/devices/{device_id}/peers/{server_id}",
+                          headers=alice_headers, json={"public_key": _test_public_key(20)})
+    assert registration.status_code == 202
+    intent_id = registration.json()["id"]
+
+    signer = Ed25519PrivateKey.generate()
+    public = signer.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    options = dict(intent_id=intent_id, expected_server_id=server_id,
+                   expected_account_id=alice, confirmed=True)
+    monkeypatch.delenv("WNT_CONTROLLER_PROVISION_LAB", raising=False)
+    with pytest.raises(LabIssuanceError):
+        issue_lab_add(db, signer, **options)
+    monkeypatch.setenv("WNT_CONTROLLER_PROVISION_LAB", "1")
+    with pytest.raises(LabIssuanceError):
+        issue_lab_add(db, signer, **{**options, "confirmed": False})
+    with pytest.raises(LabIssuanceError):
+        issue_lab_add(db, signer, **{**options, "expected_account_id": bob})
+
+    envelope = issue_lab_add(db, signer, **options)
+    payload = verify_add(envelope, public, server_id)
+    assert payload["public_key"] == _test_public_key(20)
+    assert payload["intent_id"] == intent_id
+    assert payload["revision"] == 1
+    assert payload["allowed_ip"] == "198.51.100.2/32"
+    assert c.get("/v1/admin/peer-intents", headers=admin).json()[0]["applied"] is False
+
+    # Revocation must prevent issuing a fresh addition; the old envelope
+    # remains a short-lived snapshot and requires the lab replay guard.
+    assert c.delete(grant, headers=admin).status_code == 204
+    with pytest.raises(LabIssuanceError):
+        issue_lab_add(db, signer, **options)
+    assert c.put(grant, headers=admin).status_code == 204
+    with pytest.raises(LabIssuanceError):
+        issue_lab_add(db, signer, **options)
+
+
+def test_lab_issuer_rejects_multiple_peers_and_nonlab_server(env, monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from wnt_control.lab_provision import issue_lab_add, LabIssuanceError
+
+    c, db = env
+    monkeypatch.setenv("WNT_CONTROLLER_PROVISION_LAB", "1")
+    admin = login(c)
+    alice, headers = add_user(c, admin, "alice")
+    signer = Ed25519PrivateKey.generate()
+    for endpoint in ("203.0.113.10", "192.0.2.1"):
+        server = c.post("/v1/admin/servers", headers=admin, json={
+            "name": "Test " + endpoint, "region": "LAB", "endpoint": endpoint,
+            "port": 51820, "protocol": "wireguard",
+        })
+        assert server.status_code == 201
+        server_id = server.json()["id"]
+        assert c.put(f"/v1/admin/users/{alice}/servers/{server_id}", headers=admin).status_code == 204
+        intents = []
+        for index in range(1 if endpoint == "203.0.113.10" else 2):
+            device = c.post("/v1/devices", headers=headers, json={"platform": "android"})
+            assert device.status_code == 201
+            result = c.post(f"/v1/devices/{device.json()['id']}/peers/{server_id}",
+                            headers=headers,
+                            json={"public_key": _test_public_key(30 + index + (2 if endpoint == "192.0.2.1" else 0))})
+            assert result.status_code == 202
+            intents.append(result.json()["id"])
+        for intent in intents:
+            with pytest.raises(LabIssuanceError):
+                issue_lab_add(db, signer, intent_id=intent, expected_server_id=server_id,
+                              expected_account_id=alice, confirmed=True)
