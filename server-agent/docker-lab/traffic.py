@@ -68,7 +68,9 @@ def main():
         for cid in created:
             info = json.loads(run("inspect", cid))[0]
             if (info["HostConfig"]["Privileged"] or info["HostConfig"]["PortBindings"]
-                    or info["Mounts"] or not info["HostConfig"]["ReadonlyRootfs"]
+                    or any(m.get("Type") != "tmpfs" or m.get("Destination") != "/tmp"
+                           for m in info["Mounts"])
+                    or not info["HostConfig"]["ReadonlyRootfs"]
                     or info["HostConfig"]["NetworkMode"] != network):
                 raise RuntimeError("Unexpected container isolation")
             if exec_in(cid, "ip", "route", "show", "default") or exec_in(cid, "ip", "-6", "route", "show", "default"):
