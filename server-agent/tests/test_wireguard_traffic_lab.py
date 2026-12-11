@@ -46,9 +46,63 @@ def require_empty_namespace():
         pytest.fail("Refusing namespace with a default route")
 
 
+@pytest.fixture
+def controller_lab(tmp_path, monkeypatch):
+    # All controller imports are lab-only; ordinary agent unit tests need
+    # neither controller dependencies nor privileges.
+    require_empty_namespace()
+    from fastapi.testclient import TestClient
+    from cryptography.fernet import Fernet
+    import pyotp
+    from wnt_control.app import create_app
+    from wnt_control.db import bootstrap_admin
+    from wnt_control.mfa import enroll_admin
+
+    monkeypatch.setenv("WNT_CONTROLLER_PROVISION_LAB", "1")
+    app = create_app(f"sqlite:///{tmp_path / 'controller.sqlite'}",
+                     rate_limit_key=os.urandom(32), mfa_key=Fernet.generate_key())
+    db = app.state.db
+    password = "disposable-lab-" + uuid4().hex
+    try:
+        db.initialize()
+        bootstrap_admin(db, "master", password)
+        epoch = 2100000000
+        app.state.mfa.clock = lambda: epoch
+        secret = pyotp.random_base32()
+        enroll_admin(db, app.state.mfa, "master", password,
+                     pyotp.TOTP(secret).at(epoch), secret=secret)
+        epoch += 30
+        with TestClient(app) as client:
+            def login(username, **extra):
+                response = client.post("/v1/auth/login", json={
+                    "username": username, "password": password, **extra})
+                assert response.status_code == 200
+                return {"Authorization": "Bearer " + response.json()["access_token"]}
+
+            admin = login("master", totp_code=pyotp.TOTP(secret).at(epoch))
+            response = client.post("/v1/admin/users", headers=admin, json={
+                "username": "lab-user", "password": password})
+            assert response.status_code == 201
+            account = response.json()["id"]
+            user = login("lab-user")
+            response = client.post("/v1/admin/servers", headers=admin, json={
+                "name": "Isolated kernel lab", "region": "LAB",
+                "endpoint": "192.0.2.1", "port": 51820, "protocol": "wireguard"})
+            assert response.status_code == 201
+            server = response.json()["id"]
+            grant = f"/v1/admin/users/{account}/servers/{server}"
+            assert client.put(grant, headers=admin).status_code == 204
+            yield client, db, admin, user, account, server, grant
+    finally:
+        db.engine.dispose()
+
+
 @pytest.mark.skipif(os.environ.get("WNT_TRAFFIC_LAB") != "1",
                     reason="requires explicitly isolated WireGuard traffic lab")
-def test_real_wireguard_traffic_then_signed_removal(tmp_path):
+def test_real_wireguard_traffic_then_signed_removal(tmp_path, controller_lab):
+    from wnt_control.lab_provision import issue_lab_add, lab_client_parameters, LabIssuanceError
+    from wnt_control.node_identity import enroll_node_identity
+    client, db, admin, user, account, server, grant = controller_lab
     require_empty_namespace()
     os.chmod(tmp_path, 0o700)
     # A child process pins a second anonymous network namespace; closing
@@ -87,19 +141,19 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
 
         run(WG, "setconf", "labwg0", "/dev/stdin", data=(
             "[Interface]\nPrivateKey = " + private_a + "\nListenPort = 51820\n"))
-        run(WG, "setconf", "labwg1", "/dev/stdin", prefix=peer, data=(
-            "[Interface]\nPrivateKey = " + private_b + "\nListenPort = 51821\n"
-            "[Peer]\nPublicKey = " + public_a +
-            "\nAllowedIPs = 198.51.100.1/32\nEndpoint = 192.0.2.1:51820\n"))
         run(IP, "addr", "add", "198.51.100.1/30", "dev", "labwg0")
-        run(IP, "addr", "add", "198.51.100.2/30", "dev", "labwg1", prefix=peer)
         run(IP, "link", "set", "labwg0", "up")
-        run(IP, "link", "set", "labwg1", "up", prefix=peer)
 
-        server = str(uuid4())
-        intent = str(uuid4())
+        device = client.post("/v1/devices", headers=user, json={"platform": "windows"})
+        assert device.status_code == 201
+        registration = client.post(
+            f"/v1/devices/{device.json()['id']}/peers/{server}", headers=user,
+            json={"public_key": public_b})
+        assert registration.status_code == 202
+        intent = registration.json()["id"]
+        options = dict(intent_id=intent, expected_server_id=server,
+                       expected_account_id=account, confirmed=True)
         signer = Ed25519PrivateKey.generate()
-        now = int(time.time())
         signing_public = signer.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
         ledger = tmp_path / "traffic-state.sqlite"
@@ -108,10 +162,10 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
             return json.dumps({"payload": payload, "signature": base64.b64encode(
                 signer.sign(canonical(payload))).decode("ascii")}).encode()
 
-        addition = sign({"version": 1, "intent_id": intent, "server_id": server,
-                         "revision": 1, "action": "add", "public_key": public_b,
-                         "allowed_ip": "198.51.100.2/32", "expires_at": now + 120})
+        addition = issue_lab_add(db, signer, **options)
         node_signer = Ed25519PrivateKey.generate()
+        enroll_node_identity(db, server, node_signer.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
         assert not run(WG, "show", "labwg0", "peers")
         with pytest.raises(AgentError, match="Expected peer not observed"):
             observe_add(addition, signing_public, server, ledger, node_signer)
@@ -123,8 +177,8 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
 
         with pytest.raises(AgentError, match="Separate laboratory node"):
             observe_add(addition, signing_public, server, ledger, signer)
-        signed_observation = json.loads(observe_add(
-            addition, signing_public, server, ledger, node_signer))
+        observation_bytes = observe_add(addition, signing_public, server, ledger, node_signer)
+        signed_observation = json.loads(observation_bytes)
         observed = signed_observation["payload"]
         node_signer.public_key().verify(base64.b64decode(signed_observation["signature"]),
                                         canonical(observed))
@@ -133,6 +187,24 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
         assert observed["job_sha256"] == hashlib.sha256(addition).hexdigest()
         assert observed["status"] == "lab_peer_observed_only"
         assert observed["intent_id"] == intent
+
+        params = lab_client_parameters(db, addition, observation_bytes, signing_public, **options)
+        assert params == {
+            "kind": "wireguard_isolated_lab_v1", "intent_id": intent,
+            "server_id": server, "server_public_key": public_a,
+            "endpoint": "192.0.2.1", "port": 51820,
+            "client_address": "198.51.100.2/32", "allowed_ip": "198.51.100.1/32",
+        }
+        # The private client key never enters the controller; only verified
+        # public parameters are consumed by the actual kernel client.
+        run(WG, "setconf", "labwg1", "/dev/stdin", prefix=peer, data=(
+            "[Interface]\nPrivateKey = " + private_b + "\nListenPort = 51821\n"
+            "[Peer]\nPublicKey = " + params["server_public_key"] +
+            "\nAllowedIPs = " + params["allowed_ip"] +
+            "\nEndpoint = " + params["endpoint"] + ":" + str(params["port"]) + "\n"))
+        run(IP, "addr", "add", params["client_address"], "dev", "labwg1", prefix=peer)
+        run(IP, "link", "set", "labwg1", "up", prefix=peer)
+        run(IP, "route", "add", params["allowed_ip"], "dev", "labwg1", prefix=peer)
 
         # Real bidirectional ICMP. The client initiates the handshake because
         # the added server peer has no preconfigured endpoint.
@@ -144,9 +216,16 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path):
             assert len(handshake) == 2 and int(handshake[1]) > 0
             assert len(transfer) == 3 and int(transfer[1]) > 0 and int(transfer[2]) > 0
 
+        assert client.delete(grant, headers=admin).status_code == 204
+        with pytest.raises(LabIssuanceError):
+            lab_client_parameters(db, addition, observation_bytes, signing_public, **options)
+        revocations = client.get("/v1/admin/revocations", headers=admin)
+        assert revocations.status_code == 200
+        revocation = revocations.json()[0]
+        assert revocation["intent_id"] == intent and revocation["revision"] == 2
         removal = sign({"version": 1, "intent_id": intent, "server_id": server,
-                        "revision": 2, "action": "remove", "public_key": public_b,
-                        "expires_at": now + 120})
+                        "revision": revocation["revision"], "action": "remove",
+                        "public_key": public_b, "expires_at": int(time.time()) + 120})
         job = verify_job(removal, signing_public)
         result = apply_removal(job, {server: LocalInterface("labwg0", WG)},
                                ledger, execute=True)
