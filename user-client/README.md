@@ -160,3 +160,25 @@ tunnel failures or determine actual routing. Tests use synthetic events,
 including a real disposable controller round-trip into Master reports.
 No production report is sent. A future adapter must derive version fields
 from trusted build metadata rather than accept arbitrary user text.
+
+
+## Windows upstream package verification laboratory
+
+A separate Windows CI job verifies the pinned amd64 WireGuard 1.1.1 MSI.
+The verifier uses the upstream Ed25519 public key and signed release-list
+format documented in the v1.1.1 updater source. It accepts only the
+pinned filename, checks the signed BLAKE2b-256 digest and compound-file
+header, refuses redirects, limits response sizes and will not overwrite
+an existing output. Windows then checks Authenticode using its normal
+trust policy. The temporary package is deleted after the test.
+
+The live signed list is mutable; if the pinned version disappears,
+verification fails and requires a reviewed pin update. A signed list
+does not by itself establish freshness. No MSI is installed, extracted,
+executed, redistributed or published; no driver or service is changed.
+A reviewed extraction and real Windows utility test remain separate
+milestones. The verifier is not exposed in the user application.
+
+References:
+- https://github.com/WireGuard/wireguard-windows/tree/v1.1.1/updater
+- https://download.wireguard.com/windows-client/
