@@ -97,21 +97,34 @@ def main():
                 created.append(cid)
                 info = inspect(cid)
                 host = info["HostConfig"]
-                if (info["Image"] != image_id or info["Config"]["Labels"].get(LABEL) != label
-                        or host["NetworkMode"] != network or host["Privileged"]
-                        or not host["ReadonlyRootfs"] or host["PortBindings"] or host["Binds"]
-                        or set(host["CapAdd"] or []) != {"NET_ADMIN", "NET_RAW"}
-                        or host["CapDrop"] != ["ALL"] or host["PidsLimit"] != 64
-                        or host["Memory"] != 256 * 1024 * 1024
-                        or host["LogConfig"]["Type"] != "none"
-                        or not set(host["SecurityOpt"] or []).intersection(
-                            {"no-new-privileges", "no-new-privileges:true"})
-                        or host["Devices"] != [{"PathOnHost": "/dev/net/tun",
-                            "PathInContainer": "/dev/net/tun", "CgroupPermissions": "rw"}]
-                        or set(host["Tmpfs"] or {}) != {"/run/amneziawg"}
-                        or any(m["Type"] != "tmpfs" or m["Destination"] != "/run/amneziawg"
-                               for m in info["Mounts"])):
-                    raise RuntimeError("Unexpected container isolation")
+                # Docker API versions may return capability names with the
+                # CAP_ prefix. Normalize that spelling, not the privilege set.
+                caps = {cap.removeprefix("CAP_") for cap in host["CapAdd"] or []}
+                checks = {
+                    "image": info["Image"] == image_id,
+                    "label": info["Config"]["Labels"].get(LABEL) == label,
+                    "network": host["NetworkMode"] == network,
+                    "privilege": not host["Privileged"],
+                    "rootfs": host["ReadonlyRootfs"],
+                    "published_ports": not host["PortBindings"],
+                    "binds": not host["Binds"],
+                    "capabilities_added": caps == {"NET_ADMIN", "NET_RAW"},
+                    "capabilities_dropped": host["CapDrop"] == ["ALL"],
+                    "pids": host["PidsLimit"] == 64,
+                    "memory": host["Memory"] == 256 * 1024 * 1024,
+                    "logging": host["LogConfig"]["Type"] == "none",
+                    "no_new_privileges": bool(set(host["SecurityOpt"] or []).intersection(
+                        {"no-new-privileges", "no-new-privileges:true"})),
+                    "devices": host["Devices"] == [{"PathOnHost": "/dev/net/tun",
+                        "PathInContainer": "/dev/net/tun", "CgroupPermissions": "rw"}],
+                    "tmpfs": set(host["Tmpfs"] or {}) == {"/run/amneziawg"},
+                    "mounts": all(m["Type"] == "tmpfs" and m["Destination"] == "/run/amneziawg"
+                                  for m in info["Mounts"]),
+                }
+                failed = [name for name, ok in checks.items() if not ok]
+                if failed:
+                    # Report only fixed field labels; no inspect dump or secrets.
+                    raise RuntimeError("Unexpected container isolation: " + ", ".join(failed))
                 run("start", cid)
 
             def inside(cid, *args, data=None, expected=(0,)):
