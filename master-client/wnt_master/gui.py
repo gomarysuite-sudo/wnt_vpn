@@ -5,9 +5,10 @@ import queue
 import re
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 
 from .api import ApiError, MasterApi
+from .ssh_preflight import probe
 
 
 BG = "#17191d"
@@ -15,6 +16,28 @@ PANEL = "#22252b"
 FG = "#f3f4f6"
 ACCENT = "#ff922e"
 MUTED = "#aeb4be"
+
+
+class SshPreflightDialog(simpledialog.Dialog):
+    """Ephemeral credential entry; never returns values on cancel."""
+    def body(self, master):
+        self.fields = []
+        labels = ("Server IP", "SSH port", "SSH username", "SSH password",
+                  "Verified host key SHA256 fingerprint")
+        for i, label in enumerate(labels):
+            ttk.Label(master, text=label).grid(row=i, column=0, sticky="w", padx=6, pady=4)
+            entry = ttk.Entry(master, width=52, show="*" if i == 3 else "")
+            entry.grid(row=i, column=1, padx=6, pady=4)
+            self.fields.append(entry)
+        self.fields[1].insert(0, "22")
+        self.fields[2].insert(0, "root")
+        ttk.Label(master, text="Obtain the fingerprint independently from your VPS provider or trusted console.\nRead-only checks; no Docker or VPN installation yet.",
+                  wraplength=560).grid(row=5, column=0, columnspan=2, sticky="w", pady=6)
+        return self.fields[0]
+
+    def apply(self):
+        self.result = tuple(entry.get() for entry in self.fields)
+        self.fields[3].delete(0, tk.END)
 
 
 class MasterWindow:
@@ -544,9 +567,49 @@ class MasterWindow:
         self.controls.append(combo)
         self.add_button(self.body, "Register catalog entry", self.register_server,
                         style="Accent.TButton")
+        self.add_button(self.body, "Automatic deployment: SSH preflight", self.ssh_preflight)
         ttk.Label(self.body, text="Catalog metadata only: no VPS installation, health check or tunnel shutdown.",
                   foreground=MUTED, wraplength=680).pack(anchor="w", pady=5)
         self.refresh_servers()
+
+    def ssh_preflight(self):
+        if self.busy or self.closing or not self.authenticated or self.view != "servers":
+            return
+        dialog = SshPreflightDialog(self.root, title="Automatic VPN deployment — preflight")
+        if dialog.result is None:
+            return
+        host, port_text, username, password, fingerprint = dialog.result
+        dialog.result = None
+        try:
+            port = int(port_text)
+        except ValueError:
+            messagebox.showerror("SSH preflight", "Invalid SSH port.", parent=self.root)
+            return
+        if not messagebox.askyesno("Authorized server only",
+                "Confirm this is your server or a server you are authorized to administer.\n"
+                "Run read-only checks with the independently verified SSH host fingerprint?",
+                parent=self.root):
+            return
+
+        def operation():
+            # Recheck the administrator session before using local SSH credentials.
+            self.api.servers(0)
+            return probe(host, port, username, password, fingerprint, confirmed=True)
+
+        self.submit(operation, self.show_preflight_result)
+        self.status.set("Checking SSH host identity and server prerequisites...")
+
+    def show_preflight_result(self, report):
+        lines = [
+            "OS: " + report.os + " " + report.version,
+            "Architecture: " + report.architecture,
+            "Supported initial deployment OS: " + ("yes" if report.supported else "no"),
+            "Root / non-interactive sudo: " + ("yes" if report.privilege_ready else "no"),
+            "Docker command present: " + ("yes" if report.docker_present else "no"),
+            "Preflight: " + ("ready for installation review" if report.ready_for_review else "blocked"),
+            "No packages or containers installed. No catalog entry created.",
+        ]
+        messagebox.showinfo("SSH preflight", "\n".join(lines), parent=self.root)
 
     def return_users(self):
         if self.busy or self.closing:
