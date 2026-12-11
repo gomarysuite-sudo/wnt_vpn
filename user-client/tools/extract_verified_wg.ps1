@@ -27,12 +27,12 @@ $installer = New-Object -ComObject WindowsInstaller.Installer
 $db = $installer.OpenDatabase($msiPath, 0)
 $view = $db.OpenView('SELECT * FROM File')
 $view.Execute()
-$matches = @()
+$fileRows = @()
 while ($null -ne ($row = $view.Fetch())) {
     # File, Component_, FileName, FileSize, Version, Language, Attributes, Sequence.
     $name = $row.StringData(3).Split('|')[-1]
     if ($name -ceq 'wg.exe') {
-        $matches += [pscustomobject]@{
+        $fileRows += [pscustomobject]@{
             Id = $row.StringData(1)
             Sequence = $row.IntegerData(8)
             Size = $row.IntegerData(4)
@@ -40,11 +40,11 @@ while ($null -ne ($row = $view.Fetch())) {
     }
 }
 $view.Close()
-if ($matches.Count -ne 1 -or $matches[0].Id -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,71}$' -or
-    $matches[0].Sequence -lt 1 -or $matches[0].Size -lt 4096 -or $matches[0].Size -gt 16777216) {
+if ($fileRows.Count -ne 1 -or $fileRows[0].Id -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,71}$' -or
+    $fileRows[0].Sequence -lt 1 -or $fileRows[0].Size -lt 4096 -or $fileRows[0].Size -gt 16777216) {
     throw 'Unexpected wg.exe File table entry'
 }
-$file = $matches[0]
+$file = $fileRows[0]
 $view = $db.OpenView('SELECT * FROM Media')
 $view.Execute()
 $media = @()
