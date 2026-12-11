@@ -158,11 +158,9 @@ def request(nonce):
         return bytes(reply)
 
 
-def main():
+def run_traffic(core, *, process_factory=process):
     require_isolated()
-    if len(sys.argv) != 2:
-        raise RuntimeError("Expected verified Xray executable")
-    core = str(Path(sys.argv[1]).resolve(strict=True))
+    core = str(Path(core).resolve(strict=True))
     nonce = secrets.token_hex(24)
     body = secrets.token_hex(32).encode("ascii")
     hits = []
@@ -225,7 +223,7 @@ def main():
                         with ctx.wrap_socket(raw, server_hostname=SERVER_NAME) as tls:
                             if tls.version() != "TLSv1.3":
                                 raise RuntimeError("Local TLS fixture negotiation failed")
-                    with process([core, "run", "-config", server_path]) as server_child:
+                    with process_factory([core, "run", "-config", server_path]) as server_child:
                         wait_listener(server_child, SERVER_PORT)
                         for name, config, valid in (
                             ("valid", client, True),
@@ -241,7 +239,7 @@ def main():
                             path = write_config(folder, name, config)
                             with lock:
                                 before = len(hits)
-                            with process([core, "run", "-config", path]) as client_child:
+                            with process_factory([core, "run", "-config", path]) as client_child:
                                 wait_listener(client_child, SOCKS_PORT)
                                 try:
                                     response = request(nonce)
@@ -272,4 +270,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) != 2:
+        raise RuntimeError("Expected verified Xray executable")
+    run_traffic(sys.argv[1])

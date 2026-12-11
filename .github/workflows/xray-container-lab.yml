@@ -35,3 +35,4 @@ jobs:
             --output "$lab_dir/core.zip" \
             https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip
           python server-agent/xray-lab/container_check.py "$lab_dir/core.zip"
+          python server-agent/xray-lab/container_traffic.py "$lab_dir/core.zip"
