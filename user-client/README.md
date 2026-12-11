@@ -205,3 +205,24 @@ Windows runner are used. No tunnel starts, no driver/service is
 installed or modified, and no server enrollment occurs. Extraction
 tool compatibility and the actual native utility tests must pass CI
 before this milestone is considered verified.
+
+
+## Actual TCP reachability measurement laboratory
+
+The local latency lab measures real TCP connect time with monotonic time on
+Windows and Linux, takes three samples per endpoint and passes them to the
+reachability ranking policy. It accepts only literal 127.0.0.1 or ::1,
+at most four endpoints, explicit laboratory approval and a laboratory
+environment flag. The entire batch is validated before opening any sockets.
+Each connect has at most a one-second timeout, and the batch has a
+12-second deadline; cancellation discards incomplete results. No application
+payload, DNS resolution, VPN credential, route modification or automatic
+connection is used.
+
+Tests create a local listener and a reserved non-listening port, verify
+real successful and refused connections and confirm that successful TCP
+reachability cannot become a verified VPN recommendation. No public nodes
+are contacted. Production probing still requires current authenticated
+catalog/profile delivery, explicit probe permission and reviewed routing
+and kill-switch enforcement. UDP, ICMP and authenticated engine probes
+remain separate gates. This is a callable test module, not a GUI feature.
