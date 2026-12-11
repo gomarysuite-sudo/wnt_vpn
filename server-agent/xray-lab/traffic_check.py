@@ -141,8 +141,16 @@ def main():
     short_id, user_id = secrets.token_hex(8), str(uuid4())
     server, client = pair(private, public, short_id, user_id, "raw", "xtls-rprx-vision")
     # Default deny; the server can only forward TCP to the fixed HTTP sink.
+    # Xray v26.10.31 Freedom also blocks private IPs for VLESS by default.
+    # Allow exactly this disposable loopback sink at the final outbound;
+    # never disable the default private-network protection globally.
     server["outbounds"] = [{"protocol": "blackhole", "tag": "deny"},
-                           {"protocol": "freedom", "tag": "sink"}]
+                           {"protocol": "freedom", "tag": "sink",
+                            "settings": {"finalRules": [
+                                {"action": "allow", "network": "tcp",
+                                 "ip": [HOST + "/32"], "port": str(DATA_PORT)},
+                                {"action": "block"}
+                            ]}}]
     server["routing"] = {"rules": [{"type": "field", "ip": [HOST + "/32"],
                                     "port": str(DATA_PORT), "network": "tcp",
                                     "outboundTag": "sink"}]}
