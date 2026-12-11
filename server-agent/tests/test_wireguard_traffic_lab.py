@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+from pathlib import Path
 import select
 import subprocess
 import sys
@@ -216,6 +217,39 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path, controller_lab):
             assert len(handshake) == 2 and int(handshake[1]) > 0
             assert len(transfer) == 3 and int(transfer[1]) > 0 and int(transfer[2]) > 0
 
+        # Run the actual client health adapter inside the peer namespace.
+        # Only the public peer key and ephemeral lab IDs cross this boundary.
+        # No production profile registry or trusted engine adapter is implied.
+        user_source = str(Path(__file__).resolve().parents[2] / "user-client")
+        profile_version = str(uuid4())
+        generation = uuid4().hex
+        health_script = """
+import json, sys, time
+from wnt_user.protocol_health import ProfileIdentity, review_protocols
+from wnt_user.wireguard_health_lab import observe
+profile = ProfileIdentity(sys.argv[1], "wireguard", sys.argv[2])
+observation, latency = observe(profile, sys.argv[3],
+    network_generation=sys.argv[4], confirmed=True)
+eligible = [profile] if sys.argv[5] == "granted" else []
+review = review_protocols(eligible, [observation], [latency],
+    method="authenticated_probe", network_generation=sys.argv[4],
+    now_ms=time.monotonic_ns() // 1_000_000)
+print(json.dumps({"state": observation.state,
+    "samples": latency.measurement.samples_ms,
+    "best": review.recommendation.best}))
+"""
+
+        def check_client_health(granted):
+            return json.loads(run("/usr/bin/env", "WNT_TRAFFIC_LAB=1",
+                "PYTHONPATH=" + user_source, sys.executable, "-c", health_script,
+                server, profile_version, public_a, generation,
+                "granted" if granted else "revoked", prefix=peer))
+
+        healthy = check_client_health(True)
+        assert healthy["state"] == "data_path_verified"
+        assert healthy["best"] == server
+        assert sum(value is not None for value in healthy["samples"]) >= 2
+
         assert client.delete(grant, headers=admin).status_code == 204
         with pytest.raises(LabIssuanceError):
             lab_client_parameters(db, addition, observation_bytes, signing_public, **options)
@@ -246,6 +280,15 @@ def test_real_wireguard_traffic_then_signed_removal(tmp_path, controller_lab):
         assert "dev labwg1" in run(IP, "route", "get", "198.51.100.1", prefix=peer)
         run(PING, "-n", "-c", "1", "-W", "2", "198.51.100.2", expect=(1, 2))
         run(PING, "-n", "-c", "1", "-W", "2", "198.51.100.1", prefix=peer, expect=(1, 2))
+        # Even with a deliberately stale grant list, actual failed tunnel
+        # probes must not reuse a cached successful recommendation.
+        failed = check_client_health(True)
+        assert failed["state"] == "probe_failed"
+        assert failed["samples"] == [None, None, None]
+        assert failed["best"] is None
+        revoked = check_client_health(False)
+        assert revoked["best"] is None
+
     finally:
         # Outer namespace is released by unshare when the test exits.
         if child.stdin:
