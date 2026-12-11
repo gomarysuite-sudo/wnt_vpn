@@ -53,7 +53,9 @@ jobs:
             Write-Output ("Verified Authenticode signer: " + $signature.SignerCertificate.Subject)
             $extract = Join-Path $dir "extracted"
             New-Item -ItemType Directory -Path $extract -ErrorAction Stop | Out-Null
-            & ./tools/extract_verified_wg.ps1 -Msi $msi -OutputDir $extract
+            # Release COM handles at child process exit before cleanup.
+            pwsh -NoLogo -NoProfile -File ./tools/extract_verified_wg.ps1 -Msi $msi -OutputDir $extract
+            if ($LASTEXITCODE -ne 0) { throw "Native utility extraction or test failed" }
           } finally {
             Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop
           }
