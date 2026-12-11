@@ -58,44 +58,48 @@ def issue_lab_add(db, signer, *, intent_id, expected_server_id, expected_account
     expected_account_id = _identifier(expected_account_id)
 
     with db.session.begin() as s:
-        intent = s.get(PeerIntent, intent_id, with_for_update=True)
-        if (intent is None or intent.server_id != expected_server_id
-                or intent.desired_action != "add" or intent.revision != 1):
-            raise LabIssuanceError("No matching pending laboratory peer")
-        server = s.get(Server, expected_server_id)
-        device = s.get(Device, intent.device_id)
-        account = s.get(User, expected_account_id)
-        if (server is None or server.enabled is not True
-                or server.protocol != "wireguard" or server.endpoint != LAB_ENDPOINT
-                or server.port != LAB_PORT):
-            raise LabIssuanceError("Fixed WireGuard laboratory server required")
-        if (device is None or device.enabled is not True
-                or device.user_id != expected_account_id
-                or device.platform not in ("windows", "android")):
-            raise LabIssuanceError("Laboratory device not authorized")
-        if (account is None or account.enabled is not True or account.role != "user"
-                or s.get(Grant, (expected_account_id, expected_server_id)) is None):
-            raise LabIssuanceError("Laboratory account not authorized")
-        # A fixed single address cannot safely serve multiple peer intents.
-        # Fail closed even when another intent is already marked for removal.
-        peers = list(s.scalars(select(PeerIntent.id).where(
-            PeerIntent.server_id == expected_server_id).limit(2)))
-        if peers != [intent.id]:
-            raise LabIssuanceError("Laboratory server requires exactly one peer intent")
-        try:
-            key = PeerRegistration(public_key=intent.public_key).public_key
-        except ValidationError:
-            raise LabIssuanceError("Invalid stored peer identity") from None
-
-        payload = {
-            "version": 1,
-            "intent_id": intent.id,
-            "server_id": intent.server_id,
-            "revision": 1,
-            "action": "add",
-            "public_key": key,
-            "allowed_ip": LAB_ADDRESS,
-            "expires_at": int(time.time()) + LAB_TTL_SECONDS,
-        }
+        payload = _authorized_payload(s, intent_id, expected_server_id, expected_account_id)
+        payload["expires_at"] = int(time.time()) + LAB_TTL_SECONDS
         signature = base64.b64encode(signer.sign(_canonical(payload))).decode("ascii")
         return _canonical({"payload": payload, "signature": signature})
+
+
+def _authorized_payload(s, intent_id, expected_server_id, expected_account_id):
+    intent = s.get(PeerIntent, intent_id, with_for_update=True)
+    if (intent is None or intent.server_id != expected_server_id
+            or intent.desired_action != "add" or intent.revision != 1):
+        raise LabIssuanceError("No matching pending laboratory peer")
+    server = s.get(Server, expected_server_id)
+    device = s.get(Device, intent.device_id)
+    account = s.get(User, expected_account_id)
+    if (server is None or server.enabled is not True
+            or server.protocol != "wireguard" or server.endpoint != LAB_ENDPOINT
+            or server.port != LAB_PORT):
+        raise LabIssuanceError("Fixed WireGuard laboratory server required")
+    if (device is None or device.enabled is not True
+            or device.user_id != expected_account_id
+            or device.platform not in ("windows", "android")):
+        raise LabIssuanceError("Laboratory device not authorized")
+    if (account is None or account.enabled is not True or account.role != "user"
+            or s.get(Grant, (expected_account_id, expected_server_id)) is None):
+        raise LabIssuanceError("Laboratory account not authorized")
+    # A fixed single address cannot safely serve multiple peer intents.
+    # Fail closed even when another intent is already marked for removal.
+    peers = list(s.scalars(select(PeerIntent.id).where(
+        PeerIntent.server_id == expected_server_id).limit(2)))
+    if peers != [intent.id]:
+        raise LabIssuanceError("Laboratory server requires exactly one peer intent")
+    try:
+        key = PeerRegistration(public_key=intent.public_key).public_key
+    except ValidationError:
+        raise LabIssuanceError("Invalid stored peer identity") from None
+
+    return {
+        "version": 1,
+        "intent_id": intent.id,
+        "server_id": intent.server_id,
+        "revision": 1,
+        "action": "add",
+        "public_key": key,
+        "allowed_ip": LAB_ADDRESS,
+    }
