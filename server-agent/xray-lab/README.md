@@ -33,3 +33,27 @@ References:
 - https://github.com/XTLS/Xray-core/releases/tag/v26.10.31
 - https://api.github.com/repos/XTLS/Xray-core/releases/tags/v26.10.31
 - https://github.com/XTLS/Xray-core/blob/a4a3dff5b20c2faae567b742c172c7b95e75c083/infra/conf/transport_internet.go
+
+
+## Actual local RAW / REALITY / Vision traffic laboratory
+
+The second mandatory CI gate uses the same verified executable in a
+separate isolated network namespace with only loopback enabled, no default
+route and no process running as root after namespace setup. It generates
+ephemeral REALITY keys, a disposable TLS 1.3 cover fixture certificate
+for wnt-lab.invalid, and a per-run VLESS UUID. Both Xray instances and
+the two controlled destination listeners bind only to loopback.
+The server has a default blackhole outbound with exactly one permitted
+TCP destination: the local HTTP data sink. The local SOCKS5 client
+sends an HTTP request with a fresh nonce and checks the exact response
+body. The sink independently counts arrivals. Wrong VLESS UUID and
+wrong REALITY public key must not deliver the request or protected body;
+process failure is not accepted as authentication rejection.
+All processes and temporary configurations are scoped to this lab.
+
+This tests a local proxy data path, not OS-level VPN routing, UDP,
+public-site camouflage, performance under network filtering, or
+Windows/Android engine integration. It does not configure or install
+anything on a real VPS. The cover fixture is local and is not a
+production certificate or a recommended external target. Successful
+traffic must be confirmed by CI before claiming this gate has passed.
