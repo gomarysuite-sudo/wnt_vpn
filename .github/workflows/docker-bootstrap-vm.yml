@@ -52,15 +52,19 @@ jobs:
           fi
           vm_status=0
           timeout --kill-after=15s 28m qemu-system-x86_64 "${acceleration[@]}" -m 4096 -smp 2 \
-            -display none -monitor none -serial "file:$lab/serial.log" -no-reboot \
+            -display none -monitor none -serial "file:$lab/serial.log" -serial "file:$lab/bootstrap.log" -no-reboot \
             -drive "file=$lab/guest.qcow2,if=virtio,format=qcow2" \
             -drive "file=$lab/seed.img,if=virtio,format=raw,readonly=on" \
             -netdev user,id=guestnet -device virtio-net-pci,netdev=guestnet || vm_status=$?
-          if [ "$vm_status" -ne 0 ] || ! tr -d '\r' < "$lab/serial.log" | grep -Fx "WNT_DOCKER_BOOTSTRAP_OK:$nonce"; then
+          if [ "$vm_status" -ne 0 ] || ! tr -d '\r' < "$lab/bootstrap.log" | grep -Fx "WNT_DOCKER_BOOTSTRAP_OK:$nonce"; then
             echo "Guest bootstrap failed; QEMU exit: $vm_status"
+            if [ -f "$lab/bootstrap.log" ]; then
+              echo "Guest installer diagnostic log:"
+              tr -cd '\11\12\15\40-\176' < "$lab/bootstrap.log" | tr -d '\r' | tail -n 100 | cut -c 1-400 | sed 's/^/installer: /'
+            fi
             if [ -f "$lab/serial.log" ]; then
               # Disposable VM only: bounded diagnostic tail; no artifacts or credentials.
-              tr -cd '\11\12\15\40-\176' < "$lab/serial.log" | tr -d '\r' | tail -n 120 | sed 's/^/guest: /'
+              tr -cd '\11\12\15\40-\176' < "$lab/serial.log" | tr -d '\r' | tail -n 40 | cut -c 1-400 | sed 's/^/guest: /'
             fi
             exit 1
           fi
