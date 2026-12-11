@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import socketserver
+import re
 import ssl
 import struct
 import subprocess
@@ -72,10 +74,48 @@ def exact(sock, length):
     return bytes(data)
 
 
+@contextmanager
+def cover_fixture(cert, key):
+    # REALITY's upstream detector starts six concurrent TLS connections
+    # (three ALPN variants, two probes each). A single-connection openssl
+    # s_server can serialize them and stall the actual client handshake.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.maximum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(str(cert), str(key))
+    context.set_alpn_protocols(["h2", "http/1.1"])
+
+    class CoverHandler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.settimeout(8)
+            try:
+                with context.wrap_socket(self.request, server_side=True) as tls:
+                    # No protected data or externally supplied destination.
+                    # Detector connections may abort before completing TLS.
+                    tls.recv(4096)
+            except OSError:
+                pass
+
+    class CoverServer(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    with CoverServer((HOST, TARGET_PORT), CoverHandler) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+            worker.join(timeout=3)
+            if worker.is_alive():
+                raise RuntimeError("Local cover fixture failed to stop")
+
+
 def request(nonce):
     # SOCKS5 CONNECT is fixed to our local HTTP sink, never caller supplied.
     with socket.create_connection((HOST, SOCKS_PORT), timeout=3) as sock:
-        sock.settimeout(4)
+        sock.settimeout(20)
         sock.sendall(b"\x05\x01\x00")
         if exact(sock, 2) != b"\x05\x00":
             raise ConnectionError("Local SOCKS greeting rejected")
@@ -96,7 +136,7 @@ def request(nonce):
         sock.sendall(("GET /" + nonce + " HTTP/1.1\r\nHost: wnt-lab.invalid\r\n"
                       "Connection: close\r\n\r\n").encode("ascii"))
         reply = bytearray()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 20
         while len(reply) <= MAX_REPLY:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -106,6 +146,13 @@ def request(nonce):
             if not part:
                 break
             reply.extend(part)
+            headers, sep, payload = reply.partition(b"\\r\\n\\r\\n")
+            if sep:
+                lengths = re.findall(rb"(?im)^Content-Length: ([0-9]{1,4})\\r?$", headers)
+                if len(lengths) != 1 or int(lengths[0]) > MAX_REPLY:
+                    raise RuntimeError("Invalid local HTTP response framing")
+                if len(payload) >= int(lengths[0]):
+                    break
         if len(reply) > MAX_REPLY:
             raise RuntimeError("Unexpected local data response size")
         return bytes(reply)
@@ -168,12 +215,9 @@ def main():
             worker = threading.Thread(target=sink.serve_forever, daemon=True)
             worker.start()
             try:
-                with process(["/usr/bin/openssl", "s_server", "-accept",
-                    f"{HOST}:{TARGET_PORT}", "-cert", str(cert), "-key", str(key),
-                    "-tls1_3", "-alpn", "h2,http/1.1", "-www", "-quiet"]) as cover:
+                with cover_fixture(cert, key):
                     # Prove the local cover TLS target is ready and verifies
                     # against its disposable trust anchor.
-                    wait_listener(cover, TARGET_PORT)
                     ctx = ssl.create_default_context(cafile=str(cert))
                     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
                     ctx.set_alpn_protocols(["h2", "http/1.1"])
@@ -187,6 +231,7 @@ def main():
                             ("valid", client, True),
                             ("wrong-user", copy.deepcopy(client), False),
                             ("wrong-peer", copy.deepcopy(client), False),
+                            ("valid-after-negative", copy.deepcopy(client), True),
                         ):
                             outbound = config["outbounds"][0]
                             if name == "wrong-user":
@@ -200,12 +245,16 @@ def main():
                                 wait_listener(client_child, SOCKS_PORT)
                                 try:
                                     response = request(nonce)
-                                except (OSError, EOFError):
+                                except (OSError, EOFError) as error:
+                                    print("Local probe outcome:", name, type(error).__name__, flush=True)
                                     response = b""
                                 if valid:
                                     headers, sep, payload = response.partition(b"\r\n\r\n")
                                     if not sep or not headers.startswith(b"HTTP/1.0 200 ") or payload != body:
-                                        raise RuntimeError("REALITY Vision data exchange failed")
+                                        with lock:
+                                            count = len(hits) - before
+                                        raise RuntimeError(f"REALITY Vision data exchange failed: "
+                                                           f"response_bytes={len(response)}, sink_hits={count}")
                                 elif body in response:
                                     raise RuntimeError("Invalid identity reached protected data")
                                 if client_child.poll() is not None or server_child.poll() is not None:
