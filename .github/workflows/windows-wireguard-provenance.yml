@@ -4,19 +4,29 @@ on:
     paths:
       - 'user-client/wnt_user/windows_release.py'
       - 'user-client/tools/test_windows_release.py'
+      - 'user-client/tools/extract_verified_wg.ps1'
+      - 'user-client/tools/check_real_windows_wg.py'
+      - 'user-client/wnt_user/key_adapter.py'
+      - 'user-client/wnt_user/key_vault.py'
+      - 'user-client/wnt_user/windows_acl.py'
       - '.github/workflows/windows-wireguard-provenance.yml'
   push:
     branches: [develop]
     paths:
       - 'user-client/wnt_user/windows_release.py'
       - 'user-client/tools/test_windows_release.py'
+      - 'user-client/tools/extract_verified_wg.ps1'
+      - 'user-client/tools/check_real_windows_wg.py'
+      - 'user-client/wnt_user/key_adapter.py'
+      - 'user-client/wnt_user/key_vault.py'
+      - 'user-client/wnt_user/windows_acl.py'
       - '.github/workflows/windows-wireguard-provenance.yml'
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: user-client
@@ -41,6 +51,9 @@ jobs:
               throw "Windows Authenticode verification failed"
             }
             Write-Output ("Verified Authenticode signer: " + $signature.SignerCertificate.Subject)
+            $extract = Join-Path $dir "extracted"
+            New-Item -ItemType Directory -Path $extract -ErrorAction Stop | Out-Null
+            & ./tools/extract_verified_wg.ps1 -Msi $msi -OutputDir $extract
           } finally {
             Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop
           }
