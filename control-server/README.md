@@ -137,3 +137,31 @@ an accepted live-interface observation. Pending means no matching
 observation. No public keys, signatures or receipt contents are returned.
 Neither status establishes durable configuration removal, current VPN
 traffic state or permanent revocation. No schema migration is required.
+
+
+## Laboratory signed peer-add issuance
+
+An offline helper, disabled unless explicitly opted in for a disposable
+lab, now binds a signed addition envelope to an actual registered
+revision-1 peer intent in the controller database. It rechecks the
+enabled regular user, owned enabled device, current grant, enabled
+WireGuard server and exact fixed laboratory endpoint. Multiple peer
+intents on the same laboratory server are rejected because only one
+fixed documentation-range tunnel address is supported. It signs using
+an ephemeral Ed25519 key provided by the lab caller.
+
+The API tests create actual user, grant, device and peer-intent records,
+verify the signed envelope with the server agent's existing verifier,
+and check that revocation prevents fresh issuance, even after granting
+access again to the revoked intent. Issuance does not mark a peer
+as applied or issue a usable client configuration.
+
+No HTTP signing endpoint, automatic dispatch, VPS provisioning,
+production key, address allocation pool, or persistent applied-state
+receipt is introduced. PostgreSQL intent-row locking is not a complete
+transactional allocation or revocation mechanism: the disposable lab
+caller must serialize issuance, application and removal. A previously
+signed envelope remains valid until expiry unless the agent rejects
+it using its local state. Production work requires durable allocation,
+anti-replay, signed application observations and authorization checks
+at the point of delivering client configuration.
