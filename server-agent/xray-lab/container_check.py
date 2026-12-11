@@ -81,8 +81,12 @@ def main():
                 if (host["NetworkMode"] != "none" or host["Privileged"]
                         or not host["ReadonlyRootfs"] or host["PortBindings"]
                         or host["CapAdd"] or host["CapDrop"] != ["ALL"]
-                        or "no-new-privileges" not in host["SecurityOpt"]
-                        or info["Config"]["User"] != USER):
+                        or not set(host["SecurityOpt"] or []).intersection(
+                            {"no-new-privileges", "no-new-privileges:true"})
+                        or info["Config"]["User"] != USER
+                        or host["PidsLimit"] != 64 or host["Memory"] != 256 * 1024 * 1024
+                        or host["LogConfig"]["Type"] != "none"):
+
                     raise RuntimeError("Container isolation mismatch")
                 if config is None and mounts:
                     raise RuntimeError("Unexpected container mount")
@@ -137,6 +141,11 @@ def main():
                     if not state["Running"] or state["Pid"] <= 1:
                         raise RuntimeError("Xray container exited")
                     pid = str(state["Pid"])
+                    host_namespace = os.stat("/proc/self/ns/net").st_ino
+                    target_namespace = run("/usr/bin/sudo", "-n", "/usr/bin/stat",
+                                           "-Lc", "%i", f"/proc/{pid}/ns/net")
+                    if not target_namespace.isdecimal() or int(target_namespace) == host_namespace:
+                        raise RuntimeError("Host network namespace refused")
                     prefix = ("/usr/bin/sudo", "-n", "/usr/bin/nsenter", "-t", pid, "-n", "--")
                     links = json.loads(run(*prefix, "/usr/sbin/ip", "-j", "link", "show"))
                     if len(links) != 1 or links[0]["ifname"] != "lo":
