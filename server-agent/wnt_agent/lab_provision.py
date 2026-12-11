@@ -4,6 +4,8 @@ This module deliberately has no CLI, controller endpoint, remote transport,
 persistent configuration writer, or general-purpose interface/address input.
 The caller must serialize this lab with removal operations.
 """
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ import time
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from .core import AgentError, _run, _uuid, canonical, canonical_base64, load_json
 
@@ -97,3 +99,56 @@ def apply_add(blob, trusted_pem, server_id, removal_ledger, *, execute=False):
     if listing != [payload["public_key"], LAB_ADDRESS]:
         raise AgentError("Unexpected live lab peer state")
     return "lab_peer_observed_only"
+
+
+def observe_add(blob, trusted_pem, server_id, removal_ledger, node_signer):
+    """Sign a fresh observation of the exact lab peer and server public key.
+
+    Only actual kernel state is read. No private interface key, packet data
+    or caller-supplied observation is accepted. This is not a traffic test.
+    """
+    payload = verify_add(blob, trusted_pem, server_id)
+    if not isinstance(node_signer, Ed25519PrivateKey):
+        raise AgentError("Laboratory node signer required")
+    controller = serialization.load_pem_public_key(trusted_pem)
+    raw = lambda key: key.public_bytes(serialization.Encoding.Raw,
+                                       serialization.PublicFormat.Raw)
+    if raw(controller) == raw(node_signer.public_key()):
+        raise AgentError("Separate laboratory node identity required")
+    _check_topology()
+    ledger = Path(removal_ledger)
+    if not ledger.is_absolute():
+        raise AgentError("Absolute lab ledger path required")
+    try:
+        ledger.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise AgentError("Observation blocked by existing removal state")
+    listing = _run(subprocess.run, [WG, "show", LAB_INTERFACE, "allowed-ips"]).split()
+    if listing != [payload["public_key"], LAB_ADDRESS]:
+        raise AgentError("Expected peer not observed")
+    server_key = _run(subprocess.run, [WG, "show", LAB_INTERFACE, "public-key"]).strip()
+    if not any(canonical_base64(server_key, 32)) or server_key == payload["public_key"]:
+        raise AgentError("Invalid observed server public key")
+    if _run(subprocess.run, [WG, "show", LAB_INTERFACE, "listen-port"]).strip() != "51820":
+        raise AgentError("Unexpected laboratory listen port")
+    now = int(time.time())
+    if now > payload["expires_at"]:
+        raise AgentError("Lab addition expired before observation")
+    receipt = {
+        "version": 1,
+        "kind": "lab_peer_add_observation",
+        "status": "lab_peer_observed_only",
+        "intent_id": payload["intent_id"],
+        "server_id": payload["server_id"],
+        "revision": 1,
+        "public_key": payload["public_key"],
+        "allowed_ip": LAB_ADDRESS,
+        "server_public_key": server_key,
+        "job_sha256": hashlib.sha256(blob).hexdigest(),
+        "observed_at": now,
+        "expires_at": min(now + 60, payload["expires_at"]),
+    }
+    return canonical({"payload": receipt, "signature": base64.b64encode(
+        node_signer.sign(canonical(receipt))).decode("ascii")})
