@@ -27,7 +27,7 @@ class NativeEngineTest {
         val backend = GoBackend(context)
         val version = backend.version
         assertTrue("Native version must be nonempty", version.isNotBlank())
-        assertTrue("Unexpected running tunnel", backend.runningTunnels.isEmpty())
+        assertTrue("Unexpected running tunnel", backend.runningTunnelNames.isEmpty())
         val service = ComponentName(context,
             "com.wireguard.android.backend.GoBackend\$VpnService")
         try {
