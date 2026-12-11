@@ -165,3 +165,16 @@ signed envelope remains valid until expiry unless the agent rejects
 it using its local state. Production work requires durable allocation,
 anti-replay, signed application observations and authorization checks
 at the point of delivering client configuration.
+
+### Verify signed lab addition observation
+
+The offline lab verifier checks the original controller-signed job, the
+separate pinned node Ed25519 identity, the exact job SHA-256, strict fields,
+short expiry and current account/device/grant/intent authorization. It returns
+only a transient observation result including the observed server public key.
+The API integration test uses a synthetic signed protocol fixture, not a stored
+receipt or a claim that a real peer was applied. Actual kernel observation
+is tested separately in server-agent CI. No configuration is issued, no
+receipt is persisted, and no existing applied flag is changed. The lab caller
+must still serialize operations; replay protection, durable provisioning,
+transactional address allocation and end-to-end issuance remain open.
