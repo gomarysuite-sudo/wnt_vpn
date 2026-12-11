@@ -29,9 +29,11 @@ def command(args, timeout=20):
 
 def require_isolated():
     if (os.environ.get("WNT_XRAY_CONFIG_LAB") != "1"
-            or os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() != 0):
+            or os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() == 0):
         raise RuntimeError("Explicit disposable Linux CI namespace required")
-    if os.stat("/proc/self/ns/net").st_ino == os.stat("/proc/1/ns/net").st_ino:
+    host_inode = os.environ.get("WNT_HOST_NETNS", "")
+    if (not host_inode.isascii() or not host_inode.isdecimal()
+            or os.stat("/proc/self/ns/net").st_ino == int(host_inode)):
         raise RuntimeError("Refusing host network namespace")
     links = command(["/usr/sbin/ip", "-j", "link", "show"])
     if links.returncode != 0:
