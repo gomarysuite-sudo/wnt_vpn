@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from wnt_master.api import ApiError
 from wnt_master.gui import MasterWindow
+from wnt_master.deployment_gui import PlanEditor
 
 
 USER, DEVICE, SERVER, NEW_USER, REPORT = (str(uuid4()) for _ in range(5))
@@ -155,6 +156,31 @@ class GuiTests(unittest.TestCase):
         self.window.login()
         self.wait(lambda: self.window.authenticated and USER in self.window.users
                   and not self.window.busy)
+
+    def test_deployment_editor_rejects_all_selected_and_recovers(self):
+        dialog = tk.Toplevel(self.root)
+        try:
+            editor = PlanEditor(dialog)
+            editor.pack(fill="both", expand=True)
+            self.root.update()
+            self.assertTrue(editor.review.valid)
+            self.assertTrue(editor.deploy_button.instate(["disabled"]))
+            for variable in editor.selected.values():
+                variable.set(True)
+            self.assertFalse(editor.review.valid)
+            self.assertIn("443/TCP conflict", editor.feedback.get("1.0", tk.END))
+            self.assertTrue(editor.deploy_button.instate(["disabled"]))
+            editor.reset_recommended()
+            self.assertTrue(editor.review.valid)
+            editor.ports["wireguard"].set("51821")
+            self.assertFalse(editor.review.valid)
+            self.assertIn("51821/UDP conflict", editor.feedback.get("1.0", tk.END))
+            editor.ports["wireguard"].set("51820")
+            self.assertTrue(editor.review.valid)
+            self.assertFalse(editor.review.installable)
+            self.assertTrue(editor.deploy_button.instate(["disabled"]))
+        finally:
+            dialog.destroy()
 
     def test_device_revocation_and_signout(self):
         self.sign_in()
