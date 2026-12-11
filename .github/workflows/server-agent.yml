@@ -14,11 +14,19 @@ on:
     paths:
       - 'server-agent/**'
       - 'control-server/**'
+      - 'user-client/wnt_user/wireguard_health_lab.py'
+      - 'user-client/wnt_user/protocol_health.py'
+      - 'user-client/wnt_user/latency_selection.py'
+      - 'user-client/wnt_user/api.py'
       - '.github/workflows/server-agent.yml'
   pull_request:
     paths:
       - 'server-agent/**'
       - 'control-server/**'
+      - 'user-client/wnt_user/wireguard_health_lab.py'
+      - 'user-client/wnt_user/protocol_health.py'
+      - 'user-client/wnt_user/latency_selection.py'
+      - 'user-client/wnt_user/api.py'
       - '.github/workflows/server-agent.yml'
 permissions:
   contents: read
