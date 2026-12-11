@@ -574,14 +574,14 @@ class MasterWindow:
                   foreground=MUTED, wraplength=680).pack(anchor="w", pady=5)
         self.refresh_servers()
 
-    def show_deployment_plan(self):
+    def show_deployment_plan(self, *, inventory=None, host_label=None, ssh_port=22):
         if self.busy or self.closing or not self.authenticated or self.view != "servers":
             return
         dialog = tk.Toplevel(self.root)
         dialog.title("WNT VPN — deployment compatibility")
         dialog.transient(self.root)
         dialog.configure(bg=BG)
-        editor = PlanEditor(dialog)
+        editor = PlanEditor(dialog, inventory=inventory, host_label=host_label, ssh_port=ssh_port)
         editor.pack(fill="both", expand=True)
         ttk.Button(dialog, text="Close", command=dialog.destroy).pack(pady=(0, 12))
         dialog.grab_set()
@@ -609,12 +609,13 @@ class MasterWindow:
         def operation():
             # Recheck the administrator session before using local SSH credentials.
             self.api.servers(0)
-            return probe(host, port, username, password, fingerprint, confirmed=True)
+            return probe(host, port, username, password, fingerprint, confirmed=True, inventory=True)
 
-        self.submit(operation, self.show_preflight_result)
+        self.submit(operation, lambda result: self.show_preflight_result(result, host, port))
         self.status.set("Checking SSH host identity and server prerequisites...")
 
-    def show_preflight_result(self, report):
+    def show_preflight_result(self, inventory, host, port):
+        report = inventory.preflight
         lines = [
             "OS: " + report.os + " " + report.version,
             "Architecture: " + report.architecture,
@@ -622,9 +623,14 @@ class MasterWindow:
             "Root / non-interactive sudo: " + ("yes" if report.privilege_ready else "no"),
             "Docker command present: " + ("yes" if report.docker_present else "no"),
             "Preflight: " + ("ready for installation review" if report.ready_for_review else "blocked"),
+            f"Available RAM: {inventory.facts.available_ram_mib} MiB",
+            f"Available disk: {inventory.facts.available_disk_mib} MiB",
+            f"CPU: {inventory.facts.cpu_count}",
+            f"Docker daemon: {inventory.docker_daemon}; containers: {inventory.container_count}",
             "No packages or containers installed. No catalog entry created.",
         ]
         messagebox.showinfo("SSH preflight", "\n".join(lines), parent=self.root)
+        self.show_deployment_plan(inventory=inventory, host_label=host, ssh_port=port)
 
     def return_users(self):
         if self.busy or self.closing:
