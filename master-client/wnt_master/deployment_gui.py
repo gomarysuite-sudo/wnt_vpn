@@ -11,13 +11,15 @@ def _integer(text):
 
 
 class PlanEditor(ttk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, *, inventory=None, host_label=None, ssh_port=22):
         super().__init__(parent, padding=12)
         self._updating = False
+        self.inventory = inventory
+        self.initial_ssh_port = ssh_port
         self.selected = {}
         self.ports = {}
         self.entries = {}
-        self.ssh_port = tk.StringVar(value="22")
+        self.ssh_port = tk.StringVar(value=str(ssh_port))
         ttk.Label(self, text="Protocol deployment — compatibility review",
                   font=("Segoe UI", 14, "bold")).pack(anchor="w")
         ttk.Label(self, text="Initial rollout: up to three profiles. One variant per family. "
@@ -25,7 +27,16 @@ class PlanEditor(ttk.Frame):
         top = ttk.Frame(self)
         top.pack(fill="x")
         ttk.Label(top, text="Administrative SSH port").pack(side="left")
-        ttk.Entry(top, width=7, textvariable=self.ssh_port).pack(side="left", padx=8)
+        ssh_entry = ttk.Entry(top, width=7, textvariable=self.ssh_port)
+        ssh_entry.pack(side="left", padx=8)
+        if inventory is not None:
+            ssh_entry.state(["readonly"])
+            facts = inventory.facts
+            ttk.Label(self, text=(f"SSH snapshot: {host_label} | "
+                f"{facts.available_ram_mib} MiB available RAM, "
+                f"{facts.available_disk_mib} MiB disk, {facts.cpu_count} CPU, "
+                f"{inventory.container_count} Docker containers. Snapshot only."),
+                wraplength=850).pack(anchor="w", pady=4)
         ttk.Button(top, text="Recommended selection",
                    command=self.reset_recommended).pack(side="right")
         table = ttk.Frame(self)
@@ -67,7 +78,7 @@ class PlanEditor(ttk.Frame):
     def reset_recommended(self):
         self._updating = True
         try:
-            self.ssh_port.set("22")
+            self.ssh_port.set(str(self.initial_ssh_port))
             for profile in PROFILES:
                 self.selected[profile.id].set(profile.id in RECOMMENDED)
                 self.ports[profile.id].set(str(profile.listeners[0][1]))
@@ -85,7 +96,8 @@ class PlanEditor(ttk.Frame):
             self.entries[profile.id].state(["!disabled"] if editable else ["disabled"])
             if enabled:
                 selection.append({"profile": profile.id, "port": _integer(self.ports[profile.id].get())})
-        self.review = review_plan(selection, ssh_port=_integer(self.ssh_port.get()))
+        self.review = review_plan(selection, ssh_port=_integer(self.ssh_port.get()),
+                                  host=self.inventory.facts if self.inventory else None)
         self.summary.set(
             ("Plan preview valid; deployment still blocked." if self.review.valid
              else "Invalid plan — resolve all conflicts.") +

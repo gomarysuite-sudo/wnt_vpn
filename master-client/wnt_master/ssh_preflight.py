@@ -84,11 +84,18 @@ def _parse(blob):
         raise ApiError("Invalid SSH preflight response") from None
 
 
-def probe(host, port, username, password, expected_fingerprint, *, confirmed=False):
+def probe(host, port, username, password, expected_fingerprint, *, confirmed=False, inventory=False):
     """Authenticate only after matching an independently verified host fingerprint."""
     if confirmed is not True:
         raise ApiError("Explicit server ownership and preflight approval required")
     target = _target(host, port)
+    if type(inventory) is not bool:
+        raise ApiError("Invalid SSH probe mode")
+    if inventory:
+        from .host_inventory import INVENTORY_PROBE, MAX_INVENTORY, parse_inventory
+        command, limit, parser = INVENTORY_PROBE, MAX_INVENTORY, parse_inventory
+    else:
+        command, limit, parser = PROBE, MAX_OUTPUT, _parse
     if (not isinstance(username, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", username)
             or not isinstance(password, str) or not 1 <= len(password) <= 1024
             or not isinstance(expected_fingerprint, str)
@@ -104,7 +111,7 @@ def probe(host, port, username, password, expected_fingerprint, *, confirmed=Fal
         transport = paramiko.Transport(sock)
         transport.banner_timeout = 8
         transport.auth_timeout = 8
-        watchdog = threading.Timer(25, transport.close)
+        watchdog = threading.Timer(45 if inventory else 25, transport.close)
         watchdog.daemon = True
         watchdog.start()
         transport.start_client(timeout=8)
@@ -115,22 +122,22 @@ def probe(host, port, username, password, expected_fingerprint, *, confirmed=Fal
             raise ApiError("SSH authentication rejected")
         channel = transport.open_session(timeout=8)
         channel.settimeout(8)
-        channel.exec_command(PROBE)
+        channel.exec_command(command)
         channel.shutdown_write()
         output = bytearray()
         discarded = 0
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + (30 if inventory else 10)
         while True:
             if channel.recv_ready():
                 output.extend(channel.recv(4096))
             if channel.recv_stderr_ready():
                 discarded += len(channel.recv_stderr(4096))
-            if len(output) + discarded > MAX_OUTPUT:
+            if len(output) + discarded > limit:
                 raise ApiError("SSH preflight response exceeded limit")
             if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
                 if channel.recv_exit_status() != 0:
                     raise ApiError("SSH preflight command failed")
-                return _parse(bytes(output))
+                return parser(bytes(output))
             if time.monotonic() >= deadline:
                 raise ApiError("SSH preflight timed out")
             time.sleep(0.02)

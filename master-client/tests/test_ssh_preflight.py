@@ -9,6 +9,7 @@ import paramiko
 
 from wnt_master.api import ApiError
 from wnt_master.ssh_preflight import PROBE, _fingerprint, _parse, probe
+from wnt_master.host_inventory import INVENTORY_PROBE
 
 RESPONSE = (b"kernel=Linux\narch=x86_64\nuid=0\nos=ubuntu\nversion=\"24.04\"\n"
             b"privileged=yes\ndocker=no\napt=yes\n")
@@ -20,6 +21,8 @@ class FixtureServer(paramiko.ServerInterface):
         self.auth_attempts = 0
         self.commands = []
         self.ready = threading.Event()
+        self.expected_command = PROBE.encode('ascii')
+        self.response = RESPONSE
 
     def check_auth_password(self, username, password):
         self.auth_attempts += 1
@@ -35,7 +38,7 @@ class FixtureServer(paramiko.ServerInterface):
     def check_channel_exec_request(self, channel, command):
         self.commands.append(command)
         self.ready.set()
-        return command == PROBE.encode("ascii")
+        return command == self.expected_command
 
 
 class PreflightTests(unittest.TestCase):
@@ -63,7 +66,7 @@ class PreflightTests(unittest.TestCase):
                         return
                     if not self.server.ready.wait(8):
                         raise RuntimeError("No fixed command")
-                    channel.sendall(RESPONSE)
+                    channel.sendall(self.server.response)
                     channel.send_exit_status(0)
                     channel.shutdown_write()
                     # Wait for the client to consume output and exit status and
@@ -102,6 +105,19 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(self.server.auth_attempts, 1)
         self.assertEqual(self.server.commands, [PROBE.encode("ascii")])
         self.assertNotIn(self.password, repr(report))
+
+    def test_inventory_over_real_ssh_transport(self):
+        self.server.expected_command = INVENTORY_PROBE.encode("ascii")
+        self.server.response = RESPONSE + (
+            b"inventory=1\nram_mib=4096\ncpu_count=4\nroot_disk_mib=12000\n"
+            b"socket=tcp/22\nsocket=udp/51820\n"
+            b"docker_disk_mib=8000\ncontainers=0\ndaemon=absent\ninventory_end=1\n")
+        self.worker.start()
+        report = probe("127.0.0.1", self.port, "lab", self.password,
+                       _fingerprint(self.key), confirmed=True, inventory=True)
+        self.assertIn(("udp", 51820), report.facts.occupied)
+        self.assertEqual(report.facts.available_disk_mib, 8000)
+        self.assertEqual(self.server.commands, [INVENTORY_PROBE.encode("ascii")])
 
     def test_wrong_host_key_never_sends_password(self):
         self.worker.start()

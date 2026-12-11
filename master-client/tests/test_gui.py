@@ -9,6 +9,9 @@ from uuid import uuid4
 from wnt_master.api import ApiError
 from wnt_master.gui import MasterWindow
 from wnt_master.deployment_gui import PlanEditor
+from wnt_master.deployment_plan import HostFacts
+from wnt_master.host_inventory import Inventory
+from wnt_master.ssh_preflight import Preflight
 
 
 USER, DEVICE, SERVER, NEW_USER, REPORT = (str(uuid4()) for _ in range(5))
@@ -178,6 +181,28 @@ class GuiTests(unittest.TestCase):
             editor.ports["wireguard"].set("51820")
             self.assertTrue(editor.review.valid)
             self.assertFalse(editor.review.installable)
+            self.assertTrue(editor.deploy_button.instate(["disabled"]))
+        finally:
+            dialog.destroy()
+
+    def test_deployment_editor_uses_scanned_ports_and_preserves_ssh_port(self):
+        dialog = tk.Toplevel(self.root)
+        try:
+            inventory = Inventory(Preflight("ubuntu", "24.04", "x86_64", True, True, True),
+                HostFacts(4096, 16384, 4, frozenset({("tcp", 443), ("tcp", 2222)})),
+                1, "local")
+            editor = PlanEditor(dialog, inventory=inventory, host_label="192.0.2.1",
+                                ssh_port=2222)
+            editor.pack(fill="both", expand=True)
+            self.root.update()
+            self.assertFalse(editor.review.valid)
+            self.assertIn("443/TCP already occupied", editor.feedback.get("1.0", tk.END))
+            editor.ports["vless-vision-reality"].set("8443")
+            self.assertTrue(editor.review.valid)
+            self.assertFalse(editor.review.installable)
+            editor.reset_recommended()
+            self.assertEqual(editor.ssh_port.get(), "2222")
+            self.assertFalse(editor.review.valid)
             self.assertTrue(editor.deploy_button.instate(["disabled"]))
         finally:
             dialog.destroy()

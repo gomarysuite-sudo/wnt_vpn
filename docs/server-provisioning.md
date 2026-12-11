@@ -128,3 +128,30 @@ administrative VPS credentials or shell access. SSH TLS/WSS/HTTP2/QUIC
 and alternative VLESS transports are candidates requiring separate
 implementation and compatibility/security verification; no transport is
 claimed supported merely because it appears in the planning catalog.
+
+
+### Read-only live inventory review
+
+The authenticated Master SSH preflight now requests a fixed Linux inventory
+command after host-key verification. It reads MemAvailable, CPU count,
+available space on the root filesystem and Docker storage (the lower
+available value), TCP/UDP local sockets, and local system Docker daemon
+container port reservations and published ports, including stopped
+containers. Docker is accessed via the explicit local Unix socket, not an
+environment-selected remote context. No raw process names, container
+configuration, passwords, private keys or arbitrary shell inputs are
+returned. Incomplete/malformed/oversized data and failed probes block review.
+The command requires root or non-interactive sudo and existing OS tools.
+The editor displays a snapshot for the scanned VPS, reserves its actual
+SSH port, and recalculates conflicts when the administrator edits choices.
+
+This is not a trusted complete admission scan or an execution permit:
+other/rootless container runtimes, firewall/NAT rules, network namespaces,
+cgroup limits, inode exhaustion, filesystem quotas, subnet/route overlaps
+and concurrent changes are not established by this snapshot. No attempt is
+made to start or repair an unavailable Docker daemon. Installation remains
+disabled. A future executor must refresh all required inventory under
+the host deployment lock and check bundle-specific prerequisites.
+CI tests SSH transport separately using a bounded fixture response and
+runs the actual fixed command on the disposable Linux runner with
+temporary bound loopback TCP/UDP sockets. No real VPS is provisioned.
