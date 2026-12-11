@@ -3,7 +3,12 @@ package com.wntvpn.user
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
-import com.wntvpn.user.SmartSelection.*
+import com.wntvpn.user.SmartSelection.Profile
+import com.wntvpn.user.SmartSelection.Method
+import com.wntvpn.user.SmartSelection.Health
+import com.wntvpn.user.SmartSelection.Measurement
+import com.wntvpn.user.SmartSelection.Observation
+import com.wntvpn.user.SmartSelection.ProfileLatency
 
 class SmartSelectionTest {
     private val now = 100_000L
