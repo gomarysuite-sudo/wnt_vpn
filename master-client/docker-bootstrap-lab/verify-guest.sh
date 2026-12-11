@@ -7,9 +7,9 @@ finish() {
     status=$?
     trap - EXIT
     if [ "$status" -ne 0 ]; then
-        printf 'WNT_DOCKER_FAIL:%s:%s\n' "$stage" "$status" > /dev/ttyS0
+        printf 'WNT_DOCKER_FAIL:%s:%s\n' "$stage" "$status" > /dev/ttyS1
         if [ "$stage" = bootstrap ] || [ "$stage" = rerun ]; then
-            journalctl -u docker.service -u containerd.service --no-pager -n 40 > /dev/ttyS0 2>&1 || true
+            journalctl -u docker.service -u containerd.service --no-pager -n 40 > /dev/ttyS1 2>&1 || true
         fi
     fi
     sync
@@ -17,7 +17,7 @@ finish() {
     exit "$status"
 }
 trap finish EXIT
-exec >/dev/ttyS0 2>&1
+exec >/dev/ttyS1 2>&1
 mark() {
     stage="$1"
     printf 'WNT_DOCKER_STAGE:%s\n' "$stage"
@@ -48,13 +48,17 @@ DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 \
     -o APT::Get::AllowUnauthenticated=false --no-install-recommends -y install busybox-static
 mark container-test
 folder="$(mktemp -d)"
-cp "$(command -v busybox)" "$folder/busybox"
+# The guest uses umask 077. Explicit mode is required so UID 65532
+# can execute the binary inside the imported image.
+install -m 0555 "$(command -v busybox)" "$folder/busybox"
+[ "$(stat -c %a "$folder/busybox")" = 555 ]
 image="$(tar -C "$folder" -cf - busybox | /usr/bin/docker --host unix:///var/run/docker.sock import -)"
 case "$image" in sha256:*) ;; *) exit 1 ;; esac
-[ "$(/usr/bin/docker --host unix:///var/run/docker.sock run --rm --pull never \
+result="$(/usr/bin/docker --host unix:///var/run/docker.sock run --rm --pull never \
     --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --user 65532:65532 "$image" /busybox echo WNT_CONTAINER_OK)" = WNT_CONTAINER_OK ]
+    --user 65532:65532 "$image" /busybox echo WNT_CONTAINER_OK)"
+[ "$result" = WNT_CONTAINER_OK ]
 /usr/bin/docker --host unix:///var/run/docker.sock image rm "$image"
 rm -rf -- "$folder"
 mark completed
-printf 'WNT_DOCKER_BOOTSTRAP_OK:%s\n' "$1" > /dev/ttyS0
+printf 'WNT_DOCKER_BOOTSTRAP_OK:%s\n' "$1" > /dev/ttyS1
