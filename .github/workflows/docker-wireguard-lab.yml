@@ -1,0 +1,30 @@
+name: Docker WireGuard laboratory
+on:
+  pull_request:
+    paths:
+      - 'server-agent/docker-lab/**'
+      - '.github/workflows/docker-wireguard-lab.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'server-agent/docker-lab/**'
+      - '.github/workflows/docker-wireguard-lab.yml'
+permissions:
+  contents: read
+jobs:
+  traffic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify existing hosted Docker engine and kernel WireGuard
+        run: |
+          docker info --format '{{.ServerVersion}}'
+          sudo modprobe wireguard
+      - name: Build and verify isolated WireGuard containers
+        env:
+          WNT_DOCKER_LAB: '1'
+        run: python server-agent/docker-lab/traffic.py
