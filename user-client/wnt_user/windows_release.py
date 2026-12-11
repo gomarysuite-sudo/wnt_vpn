@@ -66,11 +66,10 @@ def verify_manifest(raw, release_key=RELEASE_KEY):
         raise ReleaseError("Invalid upstream release signature") from None
 
     entries = {}
-    for line in body.split(b"\n"):
-        if not line and line == body.split(b"\n")[-1]:
-            # Only the trailing newline is optional; empty interior lines
-            # are rejected below by comparing the reconstructed body.
-            continue
+    lines = body.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    for line in lines:
         match = re.fullmatch(
             rb"([0-9a-f]{64})  (wireguard-(?:amd64|arm64|x86)-[0-9]+(?:\.[0-9]+){1,3}\.msi)",
             line)
