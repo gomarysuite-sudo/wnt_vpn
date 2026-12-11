@@ -74,3 +74,57 @@ hostnames are future compatibility work, not silently bypassed.
 
 No production deployment, package installation, VPN container, working
 installer or public release is implemented by preflight alone.
+
+
+## Mandatory compatibility and safety admission gate
+
+Do not allow an administrator to select arbitrary combinations of protocol,
+engine, flow, security and transport. A typed, versioned profile describes
+each complete combination; unknown fields or profile IDs are rejected.
+For initial rollout the recommended *planned* selection is AmneziaWG
+UDP/51821, VLESS RAW/REALITY/Vision TCP/443, and WireGuard UDP/51820.
+The WireGuard Docker lab is evidence for its isolated container traffic
+only, not a released VPS installation package. Other combinations are
+candidates, not supported installation choices.
+
+The Master deployment plan editor checks immediately after each selection
+or port edit. Shared TCP ports conflict; shared UDP ports conflict; TCP
+and UDP on the same numeric port are separate bindings. Reserve the actual
+administrative SSH port, both IKEv2 ports and TCP/UDP bindings where a
+profile needs both. Do not silently relocate a port, remove an existing
+service, or switch to weaker security to resolve a conflict. Alternative
+VLESS, OpenVPN and user SSH profiles are mutually exclusive in the first
+installer revision even if ports differ. This is a conservative WNT
+implementation limit, not a claim that multiple instances are impossible.
+Initial rollout is capped at three profiles per VPS; increase this only
+after capacity and coexistence tests.
+
+The pure review function also accepts host resource and occupied-listener
+facts. Its provisional admission budget is 512 MiB available RAM plus 256
+MiB per profile, 2048 MiB available disk plus 1024 MiB per profile, and one
+vCPU per two profiles rounded up. These are deliberately conservative
+planning-policy placeholders, not measured protocol resource requirements.
+The editor does not yet collect these facts from SSH. Unknown inventory
+blocks execution. A valid preview does not authorize deployment:
+every current profile remains gated by reviewed installation bundles and
+health tests, and the Deploy control is disabled.
+
+Before enabling execution, the actual installer MUST independently
+recompute this gate against authenticated fresh host facts, not trust
+an editable client-side review or readiness flag. Hold a per-host
+deployment lock, reserve ports, check IPv4/IPv6 socket binds, Docker
+published ports, all internal dependencies, subnet/route overlaps, kernel
+capabilities, package locks, disk and memory capacity. Compare existing
+managed manifests and preserve unrelated containers. Bind the confirmed
+plan to the actual host identity and pinned bundle digests. If any fact
+changes, stop and require a new review. Never continue blindly or offer
+a force-install override for incompatible settings. On partial failure
+stop the sequence, preserve existing working services and roll back only
+resources owned by the current installation transaction. Verify each
+protocol's actual traffic and security policy before catalog activation.
+
+User SSH tunnels must use dedicated restricted identities, never
+administrative VPS credentials or shell access. SSH TLS/WSS/HTTP2/QUIC
+and alternative VLESS transports are candidates requiring separate
+implementation and compatibility/security verification; no transport is
+claimed supported merely because it appears in the planning catalog.
