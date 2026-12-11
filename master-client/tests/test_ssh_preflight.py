@@ -1,0 +1,133 @@
+import socket
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import paramiko
+
+from wnt_master.api import ApiError
+from wnt_master.ssh_preflight import PROBE, _fingerprint, _parse, probe
+
+RESPONSE = (b"kernel=Linux\narch=x86_64\nuid=0\nos=ubuntu\nversion=\"24.04\"\n"
+            b"privileged=yes\ndocker=no\napt=yes\n")
+
+
+class FixtureServer(paramiko.ServerInterface):
+    def __init__(self, password):
+        self.password = password
+        self.auth_attempts = 0
+        self.commands = []
+        self.ready = threading.Event()
+
+    def check_auth_password(self, username, password):
+        self.auth_attempts += 1
+        return (paramiko.AUTH_SUCCESSFUL if username == "lab" and password == self.password
+                else paramiko.AUTH_FAILED)
+
+    def get_allowed_auths(self, username):
+        return "password"
+
+    def check_channel_request(self, kind, chanid):
+        return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+    def check_channel_exec_request(self, channel, command):
+        self.commands.append(command)
+        self.ready.set()
+        return command == PROBE.encode("ascii")
+
+
+class PreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.key = paramiko.RSAKey.generate(2048)
+        self.password = uuid4().hex
+        self.server = FixtureServer(self.password)
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.listener.settimeout(12)
+        self.port = self.listener.getsockname()[1]
+        self.errors = []
+
+        def serve():
+            transport = None
+            try:
+                connection, _ = self.listener.accept()
+                with connection:
+                    transport = paramiko.Transport(connection)
+                    transport.add_server_key(self.key)
+                    transport.start_server(server=self.server)
+                    channel = transport.accept(10)
+                    if channel is None:
+                        return
+                    if not self.server.ready.wait(8):
+                        raise RuntimeError("No fixed command")
+                    channel.sendall(RESPONSE)
+                    channel.send_exit_status(0)
+                    channel.shutdown_write()
+                    # Wait for the client to consume output and exit status and
+                    # close its channel. Closing the TCP transport immediately
+                    # can discard queued SSH packets on Linux.
+                    deadline = time.monotonic() + 10
+                    while not channel.closed and transport.is_active():
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("Client did not close SSH channel")
+                        time.sleep(0.02)
+            except (OSError, EOFError, paramiko.SSHException):
+                # Host-key rejection can close during initial negotiation.
+                if self.server.auth_attempts:
+                    self.errors.append("Fixture connection failed after authentication")
+            except Exception:
+                self.errors.append("Unexpected SSH fixture failure")
+            finally:
+                if transport:
+                    transport.close()
+
+        self.worker = threading.Thread(target=serve, daemon=True)
+
+    def tearDown(self):
+        self.listener.close()
+        if self.worker.ident is not None:
+            self.worker.join(15)
+            self.assertFalse(self.worker.is_alive())
+        self.assertEqual(self.errors, [])
+
+    def test_real_ssh_preflight(self):
+        self.worker.start()
+        report = probe("127.0.0.1", self.port, "lab", self.password,
+                       _fingerprint(self.key), confirmed=True)
+        self.assertTrue(report.ready_for_review)
+        self.assertFalse(report.docker_present)
+        self.assertEqual(self.server.auth_attempts, 1)
+        self.assertEqual(self.server.commands, [PROBE.encode("ascii")])
+        self.assertNotIn(self.password, repr(report))
+
+    def test_wrong_host_key_never_sends_password(self):
+        self.worker.start()
+        with self.assertRaisesRegex(ApiError, "host key mismatch"):
+            probe("127.0.0.1", self.port, "lab", self.password,
+                  _fingerprint(paramiko.RSAKey.generate(2048)), confirmed=True)
+        self.assertEqual(self.server.auth_attempts, 0)
+        self.assertEqual(self.server.commands, [])
+
+    def test_no_connection_without_approval_or_valid_target(self):
+        with patch("wnt_master.ssh_preflight.socket.create_connection") as connect:
+            with self.assertRaises(ApiError):
+                probe("127.0.0.1", self.port, "lab", self.password, _fingerprint(self.key))
+            with self.assertRaises(ApiError):
+                probe("example.org", self.port, "lab", self.password,
+                      _fingerprint(self.key), confirmed=True)
+            connect.assert_not_called()
+
+    def test_strict_probe_output(self):
+        self.assertFalse(_parse(RESPONSE.replace(b"24.04", b"99.00")).supported)
+        self.assertFalse(_parse(RESPONSE.replace(b"privileged=yes", b"privileged=no")).ready_for_review)
+        for value in (RESPONSE + b"uid=1\n", RESPONSE + b"password=secret\n",
+                      RESPONSE.replace(b"docker=no", b"docker=maybe")):
+            with self.assertRaises(ApiError):
+                _parse(value)
+
+
+if __name__ == "__main__":
+    unittest.main()

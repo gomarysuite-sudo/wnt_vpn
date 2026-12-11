@@ -19,13 +19,14 @@ Development baseline; no production binaries yet.
 - Preserve supported upstream protocols, split tunneling, kill switch and WireGuard/AmneziaWG relay cascade.
 - Smart Connection: classify failure, check real connectivity, try compatible alternative engines (sing-box/Xray where supported), IPv4/IPv6 fallback, then authorized alternative protocol/server. No silent downgrade of security, split tunneling, cascade or kill switch. Compare Hiddify behavior using reproducible tests.
 - User-initiated diagnostics: preview, consent, structured allowlisted events, no raw keys/configs/tokens/passwords/browsing history. Bounded queue and retention; export; direct submission outside VPN only with explicit user approval. Administrator report analysis and signed, constrained compatibility profiles; no remote arbitrary code.
+- Mandatory Amnezia-style one-click self-hosted deployment in WNT VPN Master: administrator enters server IP, SSH username/password (port defaults to 22), confirms independently verified host identity and selects supported protocols. Master automatically checks prerequisites, installs Docker when needed, deploys reviewed protocol containers, configures networking, enrolls WNT Server Agent, verifies health and registers the usable server. No SSH administration in WNT VPN User; no SSH password uploaded to Control Server. See docs/server-provisioning.md.
 - Branding: supplied WHY NOT TEAM logo and dark/orange palette.
 - Per-device credentials, access revocation, signed updates, backup, safe offline operation with bounded credential validity.
 
 ## Development gates
 1. Reproduce pinned upstream build in CI without upstream private credentials; resolve dependency licensing and Conan availability.
 2. Implement and test control API and strict user/admin authorization.
-3. Integrate separate client targets and server provisioning.
+3. Integrate separate client targets and mandatory one-click server provisioning (SSH preflight, reviewed upstream deployment bundles, safe install/retry, agent enrollment, verified health and catalog activation).
 4. Test tunnel traffic, DNS/IPv6 leaks, kill switch during fallback, split routing, relay routing, diagnostics redaction and revocation on real devices and VPS.
 5. Produce signed installers only after tests. Keep GPL-3.0 corresponding-source obligations and third-party notices when distributing modified upstream software.
 
