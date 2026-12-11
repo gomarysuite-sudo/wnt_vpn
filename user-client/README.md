@@ -182,3 +182,26 @@ milestones. The verifier is not exposed in the user application.
 References:
 - https://github.com/WireGuard/wireguard-windows/tree/v1.1.1/updater
 - https://download.wireguard.com/windows-client/
+
+
+## Windows native key utility laboratory
+
+The provenance job now attempts a read-only extraction of the exact
+wg.exe file from the verified MSI. Windows Installer database metadata
+is queried in read-only mode to identify the embedded cabinet member.
+The hosted runner's 7-Zip extracts only that cabinet and member; the
+MSI is never installed or executed. The extracted executable must
+have a valid Authenticode signature and the expected file size.
+
+CI then checks real wg.exe genkey/pubkey using the existing adapter,
+cross-checks X25519 public derivation and tests storage and recovery
+through the native ACL-protected DPAPI vault. The digest of the extracted
+utility is used to detect subsequent replacement in the adapter; it
+is not an independent release pin. The upstream signed MSI and
+Authenticode checks establish the tested provenance boundary.
+
+Only disposable generated keys and a temporary directory on a hosted
+Windows runner are used. No tunnel starts, no driver/service is
+installed or modified, and no server enrollment occurs. Extraction
+tool compatibility and the actual native utility tests must pass CI
+before this milestone is considered verified.
