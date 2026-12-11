@@ -1,0 +1,40 @@
+name: Xray configuration laboratory
+on:
+  pull_request:
+    paths:
+      - 'server-agent/xray-lab/**'
+      - '.github/workflows/xray-config-lab.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'server-agent/xray-lab/**'
+      - '.github/workflows/xray-config-lab.yml'
+permissions:
+  contents: read
+jobs:
+  config:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch and verify pinned upstream Xray core
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab_dir="$(mktemp -d "$RUNNER_TEMP/wnt-xray.XXXXXXXX")"
+          trap 'rm -rf -- "$lab_dir"' EXIT
+          curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --max-filesize 16692690 \
+            --connect-timeout 15 --max-time 120 \
+            --output "$lab_dir/core.zip" \
+            https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip
+          python server-agent/xray-lab/fetch_core.py "$lab_dir/core.zip" "$lab_dir/xray"
+          host_ns="$(stat -Lc '%i' /proc/self/ns/net)"
+          python_bin="$(command -v python)"
+          sudo -n unshare --net -- setpriv --reuid "$(id -u)" --regid "$(id -g)" \
+            --clear-groups --no-new-privs -- env GITHUB_ACTIONS=true \
+            WNT_XRAY_CONFIG_LAB=1 WNT_HOST_NETNS="$host_ns" \
+            "$python_bin" server-agent/xray-lab/config_check.py "$lab_dir/xray"
