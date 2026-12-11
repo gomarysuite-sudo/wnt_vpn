@@ -99,3 +99,23 @@ flow; the JSON and its identifiers do not independently authenticate
 the server or prove freshness. No HTTP parameter endpoint, persistent
 key custody, VPN service, public network routing or DNS is enabled.
 The native engine still cannot activate a tunnel in this build.
+
+
+## Smart Connection selection policy
+
+The Android Kotlin policy mirrors the Windows latency and protocol-health
+rules: at most 50 eligible endpoints, three samples each, maximum 3000 ms
+per sample and 60 seconds freshness. Rank reliable results before median
+delay, with stable UUID ordering. Only fresh exact-profile authenticated
+data-path observations and comparable authenticated-probe latency can enter
+the verified recommendation. Port reachability or handshake alone is not
+proof of VPN traffic. Old profile versions, stale evidence and measurements
+from another network are excluded. Unit tests cover the same scenarios
+as the Windows policy, but no shared cross-language fixture runner exists.
+
+This is a pure policy module, not a probe adapter or connection manager.
+No network requests or UI integration are added. The future caller must
+verify profile identity, filter account/device grants and policy, bind
+observations to the active session and network, and enforce routing and
+kill-switch constraints. No VPN readiness or availability is inferred
+from synthetic test observations.
