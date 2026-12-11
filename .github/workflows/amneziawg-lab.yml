@@ -65,3 +65,9 @@ jobs:
             mount -t tmpfs -o mode=0755,size=16m tmpfs /run
             exec /usr/bin/env GITHUB_ACTIONS=true WNT_AWG_LAB=1 "$1" server-agent/awg-lab/traffic.py "$2" "$3" "$4" "$5"
           ' sh "$python_bin" "$RUNNER_TEMP/wnt-awg-bin/amneziawg-go" "$RUNNER_TEMP/wnt-awg-bin/awg" "$net" "$mnt"
+      - name: Verify real AmneziaWG traffic in restricted Docker containers
+        env:
+          WNT_AWG_CONTAINER_LAB: '1'
+        run: |
+          docker info --format '{{.ServerVersion}}'
+          python server-agent/awg-lab/container_traffic.py "$RUNNER_TEMP/wnt-awg-bin"
