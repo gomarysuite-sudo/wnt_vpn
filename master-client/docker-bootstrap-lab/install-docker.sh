@@ -38,7 +38,7 @@ if ! installed; then
         -o Acquire::AllowInsecureRepositories=false \
         -o Acquire::AllowDowngradeToInsecureRepositories=false \
         -o APT::Get::AllowUnauthenticated=false \
-        -o Acquire::Retries=2 update
+        -o Acquire::Retries=2 -o APT::Update::Error-Mode=any update
     printf "%s\n" "WNT_DOCKER_STAGE:apt-install"
     apt-get -o DPkg::Lock::Timeout=120 \
         -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
