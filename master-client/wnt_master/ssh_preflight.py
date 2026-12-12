@@ -148,10 +148,19 @@ def probe(host, port, username, password, expected_fingerprint, *, confirmed=Fal
             time.sleep(0.02)
     except ApiError:
         raise
+    except paramiko.ChannelException as error:
+        # RFC 4254 channel-open failure codes; never propagate peer text.
+        reasons = {1: "administratively prohibited", 2: "connection failed",
+                   3: "unknown channel type", 4: "resource shortage"}
+        raise ApiError("SSH session refused: " + reasons.get(error.code, "unknown reason")) from None
     except paramiko.AuthenticationException:
         raise ApiError("SSH password authentication rejected or timed out") from None
-    except (OSError, EOFError, ValueError, paramiko.SSHException):
-        raise ApiError("SSH preflight failed during " + phase + "; verify network, credentials and host identity") from None
+    except (OSError, EOFError, ValueError, paramiko.SSHException) as error:
+        category = ("timeout" if isinstance(error, TimeoutError) else
+                    "connection closed" if isinstance(error, EOFError) else
+                    "SSH transport error" if isinstance(error, paramiko.SSHException) else
+                    "network or protocol error")
+        raise ApiError("SSH preflight failed during " + phase + " (" + category + "); verify network, credentials and host identity") from None
     finally:
         if watchdog is not None:
             watchdog.cancel()
