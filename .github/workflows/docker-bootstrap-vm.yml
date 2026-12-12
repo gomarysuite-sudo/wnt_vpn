@@ -18,7 +18,7 @@ jobs:
       matrix:
         mode: [seeded, admin]
     runs-on: ubuntu-24.04
-    timeout-minutes: 115
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,6 +26,40 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/checkout@v4
+        if: matrix.mode == 'admin'
+        with:
+          repository: amnezia-vpn/amneziawg-go
+          ref: 1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11
+          path: .awg-lab-source/engine
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.mode == 'admin'
+        with:
+          repository: amnezia-vpn/amneziawg-tools
+          ref: ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
+          path: .awg-lab-source/tools
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        if: matrix.mode == 'admin'
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Build exact upstream AWG revisions without host installation
+        if: matrix.mode == 'admin'
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          test "$(git -C .awg-lab-source/engine rev-parse HEAD)" = 1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11
+          test "$(git -C .awg-lab-source/tools rev-parse HEAD)" = ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
+          mkdir -m 700 "$RUNNER_TEMP/wnt-awg-bin"
+          (cd .awg-lab-source/engine && go mod verify && go build -trimpath -o "$RUNNER_TEMP/wnt-awg-bin/amneziawg-go" .)
+          make -C .awg-lab-source/tools/src -j2
+          install -m 700 .awg-lab-source/tools/src/wg "$RUNNER_TEMP/wnt-awg-bin/awg"
+          sha256sum "$RUNNER_TEMP/wnt-awg-bin/amneziawg-go" "$RUNNER_TEMP/wnt-awg-bin/awg"
       - name: Install existing Master SSH dependencies
         run: python -m pip install -r master-client/requirements-ssh.txt
       - name: Install VM harness tools only on disposable CI runner

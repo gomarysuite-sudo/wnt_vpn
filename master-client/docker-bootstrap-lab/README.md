@@ -156,3 +156,37 @@ client, and uses a fixed WireGuard profile rather than accepting arbitrary
 deployment selections. The official image digest and packages still
 resolve per run. Production execution remains disabled until its own
 authorization, inventory, rollback and health requirements are satisfied.
+
+
+## AmneziaWG deployment after WireGuard
+
+The administrative VM job additionally builds the same upstream userspace
+engine and tools revisions as the standalone AWG laboratory:
+amneziawg-go 1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11 and
+amneziawg-tools ee0f0a9aa34ff0a0da4b3433b9512781cfe02843. The runner
+checks both checkout identities, verifies Go modules and records binary
+SHA-256 digests. These are reviewed source pins, not stable-release or
+reproducible-build attestations.
+
+After the WireGuard gate has fully cleaned up, the SSH client sends a
+fixed AWG receiver/deployment program with an embedded exact binary
+size/digest manifest and streams the two binaries through SSH stdin.
+The guest checks the exact framing, SHA-256, Linux AMD64 ELF header,
+size limits and absence of trailing data before installation. It stages
+the files privately and uses the existing per-protocol VM admission
+pattern for UDP 51821, routes and Docker IPAM. The container runs the
+userspace engine with only the TUN device, restricted network
+capabilities, read-only filesystem and private UAPI tmpfs. The guest
+client runs the same verified userspace engine; both use fixed AWG test
+parameters previously verified in the standalone laboratory. CI
+requires real traffic, matching parameters, nonzero counters, peer
+revocation, underlay survival and resource cleanup. Only the guest
+loopback UDP port is published. No AWG kernel module is installed.
+
+This is sequential testing, not simultaneous multi-protocol deployment.
+The per-protocol locks do not yet constitute a shared production
+transaction lock. The fixed parameters are interoperability fixtures,
+not a production obfuscation policy. No real VPS, persistent VPN
+configuration, public traffic, firewall enforcement, independent
+release signatures or Master GUI activation is authorized. The new
+gate must pass CI before claiming it works.
