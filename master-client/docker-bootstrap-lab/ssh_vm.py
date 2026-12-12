@@ -125,10 +125,12 @@ def seed(folder, nonce, password):
                         "PermitRootLogin no\nPermitEmptyPasswords no\n"
                         "AllowUsers wntlab\nAllowTcpForwarding no\n"
                         "AllowAgentForwarding no\nX11Forwarding no\n"
-                        "KbdInteractiveAuthentication no\n"},
+                        "KbdInteractiveAuthentication no\nMaxSessions 2\n"
+                        "LogLevel VERBOSE\n"},
             *[{"path": "/usr/local/lib/wnt-docker-lab/" + name, "permissions": "0700",
                "content": (source / name).read_text()}
-              for name in ("install-docker.sh", "ssh-bootstrap.sh", "verify-ssh-ready.sh")],
+              for name in ("install-docker.sh", "ssh-bootstrap.sh", "verify-ssh-ready.sh",
+                            "ssh-journal-categories.sh")],
         ],
         "runcmd": [["/bin/sh", "/usr/local/lib/wnt-docker-lab/verify-ssh-ready.sh", nonce]],
     }
@@ -191,6 +193,9 @@ def main():
                 raise
         else:
             raise RuntimeError("Wrong SSH fingerprint was accepted")
+        # Read-only diagnostics use a separate authenticated connection.
+        # Allow the guest journal follower to capture the prior handshake.
+        print("Wrong host fingerprint rejected before authentication.", flush=True)
         before = probe(HOST, port, USER, password, fingerprint, confirmed=True)
         if not before.ready_for_review or before.docker_present:
             raise RuntimeError("Guest is not a clean supported VPS")
@@ -204,6 +209,7 @@ def main():
         print("Verified actual Master preflight, pinned SSH bootstrap, container execution and idempotent rerun.", flush=True)
     finally:
         if vm.poll() is None:
+            time.sleep(2)  # flush allowlisted guest journal categories
             vm.terminate()
             try:
                 vm.wait(timeout=15)
@@ -226,6 +232,9 @@ def main():
                 rb"WNT_SSH_FAIL:(entry|account|sudo|sshd|restart|ready):[0-9]{1,3}", line)]
             print("Guest SSH stages:", ", ".join(stages), flush=True)
             print("Guest SSH failures:", ", ".join(failures), flush=True)
+            events = [line.decode("ascii") for line in lines if re.fullmatch(
+                rb"WNT_SSH_EVENT:(password-accepted|password-rejected|session-start|session-close|session-denied|pam-error|connection-closed|fatal)", line)]
+            print("Guest SSH events:", ", ".join(events[-50:]), flush=True)
         # Report only fixed categories from boot logs, never lines from
         # cloud-init (which can include seed material).
         console = folder / "serial.log"
