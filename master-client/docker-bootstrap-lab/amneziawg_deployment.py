@@ -154,7 +154,7 @@ def main():
     os.umask(0o077)
     with open("/run/lock/wnt-amneziawg-deployment-lab.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with tempfile.TemporaryDirectory(prefix="wnt-awg-payload-", dir="/run") as folder:
+        with tempfile.TemporaryDirectory(prefix="wnt-awg-payload-", dir="/var/tmp") as folder:
             stage("binary-verify")
             receive_binaries(Path(folder))
             deploy(Path(folder))
@@ -189,7 +189,9 @@ def deploy(payload):
     client = None
     try:
         stage("image")
+        stage("image-pull")
         docker("pull", "docker.io/library/ubuntu:24.04", timeout=180)
+        stage("image-digest")
         digests = json.loads(docker("image", "inspect", "--format", "{{json .RepoDigests}}",
                                     "docker.io/library/ubuntu:24.04"))
         bases = [d for d in digests if re.fullmatch(
@@ -205,14 +207,29 @@ def deploy(payload):
                 "&& apt-get -o APT::Get::AllowUnauthenticated=false "
                 "-y --no-install-recommends install iproute2 iputils-ping "
                 "&& rm -rf /var/lib/apt/lists/*\n"
-                "COPY --chmod=0555 amneziawg-go /usr/local/bin/amneziawg-go\n"
-                "COPY --chmod=0555 awg /usr/local/bin/awg\n"
+                "COPY amneziawg-go /usr/local/bin/amneziawg-go\n"
+                "COPY awg /usr/local/bin/awg\n"
+                "RUN chmod 0555 /usr/local/bin/amneziawg-go /usr/local/bin/awg\n"
                 "ENV LOG_LEVEL=silent\n"
                 "ENTRYPOINT [\"/usr/bin/sleep\",\"infinity\"]\n", encoding="ascii")
+            # Ubuntu docker.io may use the legacy builder, which does not
+            # support COPY --chmod. Use portable COPY plus explicit chmod.
+            stage("image-build")
             docker("build", "--label", label, "--tag", tag, folder, timeout=600)
+        stage("image-identity")
         image_id = docker("image", "inspect", "--format", "{{.Id}}", tag)
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
             raise RuntimeError("Unexpected image identity")
+
+        stage("binary-runtime")
+        # Execute both verified files from the exact built image before
+        # allocating any VPN network or starting a privileged engine.
+        for binary, argument in (("amneziawg-go", "--version"), ("awg", "--version")):
+            docker("run", "--rm", "--pull", "never", "--network", "none",
+                   "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                   "--user", "65532:65532", "--pids-limit", "64", "--memory", "256m",
+                   "--log-driver", "none", "--entrypoint", "/usr/local/bin/" + binary,
+                   image_id, argument)
 
         def create(name, *args, command=()):
             cid = docker("create", "--name", name, "--label", label,
