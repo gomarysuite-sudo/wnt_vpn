@@ -1,5 +1,4 @@
 """Root-only disposable VM gate; no production installer or public endpoint."""
-import fcntl
 import ipaddress
 import json
 import os
@@ -115,6 +114,7 @@ def subnet_clear():
 
 
 def main():
+    import fcntl  # Linux-only runtime, parser tests also run on Windows.
     if (os.geteuid() != 0 or Path("/etc/wnt-docker-bootstrap-lab").is_symlink()
             or Path("/etc/wnt-docker-bootstrap-lab").read_text().strip() != "disposable-cloud-vm-v1"
             or run("/usr/bin/systemd-detect-virt") not in ("qemu", "kvm")):
@@ -140,7 +140,7 @@ def deploy():
         "-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30",
         "-o", "Acquire::AllowInsecureRepositories=false",
         "-o", "APT::Get::AllowUnauthenticated=false", "-y",
-        "--no-install-recommends", "install", "wireguard-tools", timeout=240)
+        "--no-install-recommends", "install", "wireguard-tools", "iputils-ping", timeout=240)
     run("/usr/sbin/modprobe", "wireguard")
     suffix = uuid4().hex[:10]
     tag = "wnt-wg-vm-lab:" + suffix
@@ -198,6 +198,7 @@ def deploy():
             raise RuntimeError("Stopped Docker binding not detected")
         remove(reserved)
         sentinel = create(network + "-sentinel", "--network", "none")
+        sentinel_before = inspect("container", sentinel)
         if not port_free() or not subnet_clear():
             raise RuntimeError("Inventory changed before deployment")
         stage("deploy")
@@ -217,6 +218,10 @@ def deploy():
                 or hc["NetworkMode"] != network):
             raise RuntimeError("Unexpected VPN container isolation")
         docker("start", server)
+        running = inspect("container", server)
+        if (not running["State"]["Running"] or running["NetworkSettings"]["Ports"] !=
+                {"51820/udp": [{"HostIp": "127.0.0.1", "HostPort": "51820"}]}):
+            raise RuntimeError("Published UDP port not verified")
         def inside(*args, **kwargs):
             return docker("exec", "-i", server, *args, **kwargs)
         inside("ip", "route", "del", "default")
@@ -259,8 +264,10 @@ def deploy():
         if inside("wg", "show", "labwg0", "peers"):
             raise RuntimeError("Peer removal failed")
         run("/usr/bin/ping", "-I", iface, "-n", "-c", "1", "-W", "2",
-            "198.51.100.1", expected=(1, 2))
-        if not inspect("container", server)["State"]["Running"] or sentinel not in ids("container"):
+            "198.51.100.1", expected=(1,))
+        run("/usr/bin/ping", "-n", "-c", "1", "-W", "2", "192.0.2.2")
+        if (not inspect("container", server)["State"]["Running"]
+                or inspect("container", sentinel) != sentinel_before):
             raise RuntimeError("Unexpected container loss")
     finally:
         stage("cleanup")
@@ -284,7 +291,8 @@ def deploy():
                 failures.append("network")
         if image_id and re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
             try:
-                if docker("image", "inspect", "--format", "{{.Id}}", tag) != image_id:
+                if (docker("image", "inspect", "--format", "{{.Id}}", tag) != image_id
+                        or docker("image", "inspect", "--format", '{{index .Config.Labels "wnt.vm.lab"}}', tag) != suffix):
                     raise RuntimeError("Image identity changed")
                 docker("image", "rm", tag)
             except Exception:
