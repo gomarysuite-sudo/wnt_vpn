@@ -8,7 +8,7 @@ from uuid import uuid4
 import paramiko
 
 from wnt_master.api import ApiError
-from wnt_master.ssh_preflight import PROBE, _fingerprint, _parse, probe
+from wnt_master.ssh_preflight import PROBE, SESSION_TIMEOUT, _fingerprint, _parse, probe
 from wnt_master.host_inventory import INVENTORY_PROBE
 
 RESPONSE = (b"kernel=Linux\narch=x86_64\nuid=0\nos=ubuntu\nversion=\"24.04\"\n"
@@ -163,6 +163,22 @@ class PreflightTests(unittest.TestCase):
                       _fingerprint(self.key), confirmed=True)
             self.assertNotIn(self.password, str(caught.exception))
             transport.auth_password.assert_called_once_with("lab", self.password, fallback=False)
+
+    def test_session_transport_failure_does_not_retry_authentication(self):
+        with patch("wnt_master.ssh_preflight.socket.create_connection") as connect, patch(
+                "paramiko.Transport") as constructor:
+            transport = constructor.return_value
+            transport.get_remote_server_key.return_value = self.key
+            transport.is_authenticated.return_value = True
+            transport.open_session.side_effect = paramiko.SSHException("private remote error")
+            with self.assertRaisesRegex(ApiError, "during session") as caught:
+                probe("127.0.0.1", self.port, "lab", self.password,
+                      _fingerprint(self.key), confirmed=True)
+            self.assertNotIn("private remote error", str(caught.exception))
+            connect.assert_called_once()
+            transport.auth_password.assert_called_once_with("lab", self.password, fallback=False)
+            transport.open_session.assert_called_once_with(timeout=SESSION_TIMEOUT)
+            transport.close.assert_called()
 
     def test_strict_probe_output(self):
         self.assertFalse(_parse(RESPONSE.replace(b"24.04", b"99.00")).supported)

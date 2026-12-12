@@ -113,3 +113,46 @@ chain. Ordinary VPS support, sudo password prompts, root login workflow,
 production authorization and confirmation binding, remote recovery,
 VPN bundles and Master GUI remain unimplemented. Both VM jobs must pass
 before this new administrative installation path is considered verified.
+
+
+## First VPN deployment after administrative bootstrap
+
+After the existing two successful bootstrap executions in admin mode,
+the client sends a fixed reviewed WireGuard deployment laboratory program
+over the same host-key-pinned SSH transport. It uses a bounded systemd
+unit and requires a distinct exact success receipt. The seeded restricted
+sudo mode retains its previous tests unchanged.
+
+The new guest gate uses a per-host advisory lock and checks both real
+IPv4/IPv6 UDP socket availability and Docker's configured and live port
+bindings, including stopped containers. It also checks all enumerated
+route tables and Docker IPAM subnets for overlap with the fixed
+documentation-range test networks. An occupied socket and a stopped
+container deliberately reserving UDP 51820 must block admission. This is
+a laboratory inventory, not an atomic reservation against unrelated
+processes or a complete firewall/policy-routing audit.
+
+The guest installs authenticated distribution WireGuard tools, requires
+the kernel module, resolves the official Ubuntu container base to its
+digest for this run, and builds the test image. It creates a labeled
+limited-capability read-only container and a bridge. The server publishes
+UDP 51820 only on the guest loopback; QEMU does not forward this port
+outside the guest. The guest host test peer uses only a narrow test
+route. The server container has its default route removed. Ephemeral
+WireGuard keys stay in the guest and are never logged. Actual bidirectional
+ping, both peer handshakes and nonzero encrypted transfer counters are
+required. After peer removal tunnel ping must fail while underlay
+connectivity and the server container remain alive. An unrelated stopped
+sentinel container must remain unchanged during the exercise.
+
+Cleanup removes only the created interface and recorded labeled Docker
+resources, checks restoration of the initial container and network ID
+sets and verifies port release. No prune or deletion of shared base
+images. A failed VM is discarded; package installation and module loading
+are not rolled back. The container bridge is not a production egress
+firewall. This gate does not establish a public listener, forwarding to
+the Internet, persistent server configuration or a real Windows/Android
+client, and uses a fixed WireGuard profile rather than accepting arbitrary
+deployment selections. The official image digest and packages still
+resolve per run. Production execution remains disabled until its own
+authorization, inventory, rollback and health requirements are satisfied.

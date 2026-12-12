@@ -18,7 +18,7 @@ jobs:
       matrix:
         mode: [seeded, admin]
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 115
     steps:
       - uses: actions/checkout@v4
         with:
