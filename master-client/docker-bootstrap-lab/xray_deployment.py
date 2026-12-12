@@ -306,7 +306,7 @@ def request(nonce):
         return bytes(reply)
 
 
-def deploy(folder, core):
+def deploy(folder, core, *, alongside=None):
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
     if not port_free() or not subnet_clear():
@@ -437,6 +437,15 @@ def deploy(folder, core):
                         raise RuntimeError("Invalid identity reached sink")
                     if len(hits) != before + int(valid) or child.poll() is not None or not alive():
                         raise RuntimeError("Unexpected data path or process state")
+                    if name == "valid-after-negative" and alongside is not None:
+                        def health():
+                            count = len(hits)
+                            headers, sep, payload = request(nonce).partition(b"\r\n\r\n")
+                            if (not sep or not headers.startswith(b"HTTP/1.0 200 ")
+                                    or payload != body or len(hits) != count + 1
+                                    or child.poll() is not None or not alive()):
+                                raise RuntimeError("Concurrent Xray data path failed")
+                        alongside(health)
             if inspect("container", sentinel) != sentinel_before:
                 raise RuntimeError("Unrelated container changed")
     finally:
@@ -477,7 +486,7 @@ def main():
             or run("/usr/bin/systemd-detect-virt") not in ("qemu", "kvm")):
         raise RuntimeError("Disposable VM required")
     os.umask(0o077)
-    with open("/run/lock/wnt-xray-deployment-lab.lock", "a") as lock:
+    with open("/run/lock/wnt-vpn-deployment-lab.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with tempfile.TemporaryDirectory(prefix="wnt-xray-vm-", dir="/var/tmp") as directory:
             folder = Path(directory)
