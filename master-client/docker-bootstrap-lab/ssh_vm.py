@@ -98,12 +98,46 @@ def xray_command():
             data)
 
 
+def multi_command():
+    sources = {
+        "wg": (SOURCE / "wireguard_deployment.py").read_text("ascii"),
+        "awg": (SOURCE / "amneziawg_deployment.py").read_text("ascii"),
+        "xray": (SOURCE.parents[1] / "server-agent" / "xray-lab" / "vps_profile.py").read_text("ascii")
+                + "\n" + (SOURCE / "xray_deployment.py").read_text("ascii"),
+    }
+    folder = Path(os.environ["RUNNER_TEMP"])
+    manifest, payload = {}, []
+    for name, directory, limit in (
+            ("amneziawg-go", "wnt-awg-bin", 32 * 1024 * 1024),
+            ("awg", "wnt-awg-bin", 32 * 1024 * 1024),
+            ("xray", "wnt-xray-bin", 100 * 1024 * 1024)):
+        path = folder / directory / name
+        if path.is_symlink() or not path.is_file() or not 64 <= path.stat().st_size <= limit:
+            raise ValueError("Invalid reviewed joint binary")
+        data = path.read_bytes()
+        if not 64 <= len(data) <= limit:
+            raise ValueError("Invalid joint binary size")
+        manifest[name] = (len(data), hashlib.sha256(data).hexdigest())
+        payload.append(data)
+    source = (SOURCE / "multi_deployment.py").read_text("ascii")
+    for marker, value in (("SOURCES = None", sources), ("MANIFEST = None", manifest)):
+        if source.count(marker) != 1:
+            raise ValueError("Unexpected joint receiver anchor")
+        source = source.replace(marker, marker.split(" = ")[0] + " = " + repr(value), 1)
+    if len(source.encode("ascii")) > 100 * 1024:
+        raise ValueError("Joint command exceeds bounded source size")
+    return ("sudo -n -- /usr/bin/systemd-run --quiet --wait --pipe --collect "
+            "--unit=wnt-multi-deployment-lab --property=RuntimeMaxSec=3000 "
+            "--property=TimeoutStopSec=15 /usr/bin/python3 -I -c " + shlex.quote(source),
+            payload)
+
+
 def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mode="seeded", operation="bootstrap"):
     if (os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_OS") != "Linux"
             or os.environ.get("WNT_SSH_BOOTSTRAP_LAB") != "1"
             or confirmed is not True or mode not in ("seeded", "admin")
-            or operation not in ("bootstrap", "wireguard", "amneziawg", "xray")
+            or operation not in ("bootstrap", "wireguard", "amneziawg", "xray", "multi")
             or (operation != "bootstrap" and (mode != "admin" or tampered))
             or type(tampered) is not bool or type(port) is not int or not 1 <= port <= 65535
             or not isinstance(password, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", password)
@@ -115,7 +149,7 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
         transport = paramiko.Transport(sock)
         transport.banner_timeout = 8
         transport.auth_timeout = 8
-        watchdog = threading.Timer(1200, transport.close)
+        watchdog = threading.Timer(3120 if operation == "multi" else 1200, transport.close)
         watchdog.daemon = True
         watchdog.start()
         transport.start_client(timeout=8)
@@ -127,7 +161,12 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
         transport.set_keepalive(15)
         channel = transport.open_session(timeout=SESSION_TIMEOUT)
         channel.settimeout(SESSION_TIMEOUT)
-        if operation == "xray":
+        if operation == "multi":
+            command, payload = multi_command()
+            channel.exec_command(command)
+            for data in payload:
+                channel.sendall(data)
+        elif operation == "xray":
             command, payload = xray_command()
             channel.exec_command(command)
             channel.sendall(payload)
@@ -147,7 +186,7 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
         channel.shutdown_write()
         output = bytearray()
         discarded = 0
-        deadline = time.monotonic() + 1160
+        deadline = time.monotonic() + (3080 if operation == "multi" else 1160)
         while True:
             if channel.recv_ready():
                 output.extend(channel.recv(1024))
@@ -163,6 +202,11 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
                     raise ApiError("Altered installer was not explicitly rejected")
                 if status != 0:
                     raise ApiError("SSH bootstrap command failed")
+                if operation == "multi":
+                    if bytes(output) != (b"WNT_XRAY_DEPLOYMENT_OK\nWNT_AWG_DEPLOYMENT_OK\n"
+                                         b"WNT_WG_DEPLOYMENT_OK\nWNT_MULTI_DEPLOYMENT_OK\n"):
+                        raise ApiError("Invalid joint deployment receipt")
+                    return True
                 if operation == "xray":
                     if bytes(output) != b"WNT_XRAY_DEPLOYMENT_OK\n":
                         raise ApiError("Invalid Xray deployment receipt")
@@ -334,12 +378,8 @@ def main():
             raise RuntimeError("SSH rerun changed package version or daemon PID")
         print("Verified actual Master preflight, digest-checked SSH installer delivery, container execution and idempotent rerun in " + mode + " mode.", flush=True)
         if mode == "admin":
-            execute(port, password, fingerprint, confirmed=True, mode=mode, operation="wireguard")
-            print("Verified WireGuard deployment, published port traffic, revocation and cleanup on newly provisioned VM.", flush=True)
-            execute(port, password, fingerprint, confirmed=True, mode=mode, operation="amneziawg")
-            print("Verified AmneziaWG deployment, published port traffic, revocation and cleanup on newly provisioned VM.", flush=True)
-            execute(port, password, fingerprint, confirmed=True, mode=mode, operation="xray")
-            print("Verified Xray deployment, authenticated published port traffic, invalid identities and cleanup on newly provisioned VM.", flush=True)
+            execute(port, password, fingerprint, confirmed=True, mode=mode, operation="multi")
+            print("Verified simultaneous WireGuard, AmneziaWG and Xray traffic, individual negative checks and reverse cleanup on newly provisioned VM.", flush=True)
     finally:
         if vm.poll() is None:
             time.sleep(2)  # flush allowlisted guest journal categories
@@ -371,6 +411,9 @@ def main():
                 rb"WNT_AWG_DEPLOY_STAGE:(binary-verify|inventory|prerequisites|image|image-pull|image-digest|image-build|image-identity|image-error-(?:builder-feature|package|storage|network|permission|other)|binary-runtime|conflict|deploy|tunnel|revoke|cleanup)", line)]
             xray_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_XRAY_DEPLOY_STAGE:(binary-verify|inventory|image|conflict|network|container|valid|wrong-user|wrong-peer|valid-after-negative|cleanup)", line)]
+            multi_stages = [line.decode("ascii") for line in lines if re.fullmatch(
+                rb"WNT_MULTI_DEPLOY_STAGE:(binary-verify|admission|all-live|all-traffic|xray-cleaned|awg-cleaned|wg-cleaned)", line)]
+            print("Guest joint stages:", ", ".join(multi_stages), flush=True)
             print("Guest Xray stages:", ", ".join(xray_stages), flush=True)
             print("Guest AmneziaWG stages:", ", ".join(awg_stages), flush=True)
             print("Guest WireGuard stages:", ", ".join(wg_stages), flush=True)
