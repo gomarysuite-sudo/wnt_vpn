@@ -125,6 +125,10 @@ def main():
             server, client = pair(private, public, short_id, user_id, transport, flow)
             check(core, folder, transport + "-server", server)
             check(core, folder, transport + "-client", client)
+        from vps_profile import profile
+        vps_server, vps_client = profile(private, public, short_id, user_id)
+        check(core, folder, "vps-bridge-server", vps_server)
+        check(core, folder, "vps-loopback-published-client", vps_client)
         server, client = pair(private, public, short_id, user_id, "raw", "xtls-rprx-vision")
         bad = copy.deepcopy(client)
         bad["outbounds"][0]["streamSettings"]["network"] = "ws"
