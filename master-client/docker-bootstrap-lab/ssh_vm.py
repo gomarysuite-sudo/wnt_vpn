@@ -78,12 +78,32 @@ def awg_command():
             payload)
 
 
+def xray_command():
+    path = Path(os.environ["RUNNER_TEMP"]) / "wnt-xray-bin" / "xray"
+    if path.is_symlink() or not path.is_file() or not 64 <= path.stat().st_size <= 100 * 1024 * 1024:
+        raise ValueError("Invalid reviewed Xray executable")
+    data = path.read_bytes()
+    if not 64 <= len(data) <= 100 * 1024 * 1024:
+        raise ValueError("Invalid Xray executable size")
+    # Concatenate two reviewed local modules, not caller-provided source.
+    profile_source = SOURCE.parents[1] / "server-agent" / "xray-lab" / "vps_profile.py"
+    source = profile_source.read_text("ascii") + "\n" + (SOURCE / "xray_deployment.py").read_text("ascii")
+    anchor = "EXPECTED_CORE = None"
+    if source.count(anchor) != 1:
+        raise ValueError("Unexpected Xray receiver manifest anchor")
+    source = source.replace(anchor, "EXPECTED_CORE = " + repr((len(data), hashlib.sha256(data).hexdigest())))
+    return ("sudo -n -- /usr/bin/systemd-run --quiet --wait --pipe --collect "
+            "--unit=wnt-xray-deployment-lab --property=RuntimeMaxSec=1080 "
+            "--property=TimeoutStopSec=15 /usr/bin/python3 -I -c " + shlex.quote(source),
+            data)
+
+
 def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mode="seeded", operation="bootstrap"):
     if (os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_OS") != "Linux"
             or os.environ.get("WNT_SSH_BOOTSTRAP_LAB") != "1"
             or confirmed is not True or mode not in ("seeded", "admin")
-            or operation not in ("bootstrap", "wireguard", "amneziawg")
+            or operation not in ("bootstrap", "wireguard", "amneziawg", "xray")
             or (operation != "bootstrap" and (mode != "admin" or tampered))
             or type(tampered) is not bool or type(port) is not int or not 1 <= port <= 65535
             or not isinstance(password, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", password)
@@ -107,7 +127,11 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
         transport.set_keepalive(15)
         channel = transport.open_session(timeout=SESSION_TIMEOUT)
         channel.settimeout(SESSION_TIMEOUT)
-        if operation == "amneziawg":
+        if operation == "xray":
+            command, payload = xray_command()
+            channel.exec_command(command)
+            channel.sendall(payload)
+        elif operation == "amneziawg":
             command, payload = awg_command()
             channel.exec_command(command)
             for data in payload:
@@ -139,6 +163,10 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
                     raise ApiError("Altered installer was not explicitly rejected")
                 if status != 0:
                     raise ApiError("SSH bootstrap command failed")
+                if operation == "xray":
+                    if bytes(output) != b"WNT_XRAY_DEPLOYMENT_OK\n":
+                        raise ApiError("Invalid Xray deployment receipt")
+                    return True
                 if operation == "amneziawg":
                     if bytes(output) != b"WNT_AWG_DEPLOYMENT_OK\n":
                         raise ApiError("Invalid AmneziaWG deployment receipt")
@@ -310,6 +338,8 @@ def main():
             print("Verified WireGuard deployment, published port traffic, revocation and cleanup on newly provisioned VM.", flush=True)
             execute(port, password, fingerprint, confirmed=True, mode=mode, operation="amneziawg")
             print("Verified AmneziaWG deployment, published port traffic, revocation and cleanup on newly provisioned VM.", flush=True)
+            execute(port, password, fingerprint, confirmed=True, mode=mode, operation="xray")
+            print("Verified Xray deployment, authenticated published port traffic, invalid identities and cleanup on newly provisioned VM.", flush=True)
     finally:
         if vm.poll() is None:
             time.sleep(2)  # flush allowlisted guest journal categories
@@ -339,6 +369,9 @@ def main():
                 rb"WNT_WG_DEPLOY_STAGE:(inventory|prerequisites|image|conflict|deploy|tunnel|revoke|cleanup)", line)]
             awg_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_AWG_DEPLOY_STAGE:(binary-verify|inventory|prerequisites|image|image-pull|image-digest|image-build|image-identity|image-error-(?:builder-feature|package|storage|network|permission|other)|binary-runtime|conflict|deploy|tunnel|revoke|cleanup)", line)]
+            xray_stages = [line.decode("ascii") for line in lines if re.fullmatch(
+                rb"WNT_XRAY_DEPLOY_STAGE:(binary-verify|inventory|image|conflict|network|container|valid|wrong-user|wrong-peer|valid-after-negative|cleanup)", line)]
+            print("Guest Xray stages:", ", ".join(xray_stages), flush=True)
             print("Guest AmneziaWG stages:", ", ".join(awg_stages), flush=True)
             print("Guest WireGuard stages:", ", ".join(wg_stages), flush=True)
             print("Guest Docker stages:", ", ".join(docker_stages), flush=True)
