@@ -49,7 +49,7 @@ done
 mark restart
 systemctl restart ssh.service
 systemctl is-active --quiet ssh.service
-systemd-run --quiet --unit=wnt-ssh-lab-journal --property=RuntimeMaxSec=1800 \
+systemd-run --quiet --unit=wnt-ssh-lab-journal --property=RuntimeMaxSec=3600 \
     /bin/sh /usr/local/lib/wnt-docker-lab/ssh-journal-categories.sh
 systemctl is-active --quiet wnt-ssh-lab-journal.service
 mark package-idle
