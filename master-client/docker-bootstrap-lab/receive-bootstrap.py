@@ -61,7 +61,7 @@ def deadline(signum, frame):
     raise TimeoutError("Installer input timeout")
 
 
-def main():
+def main(*, embedded_manifest=None):
     if len(sys.argv) != 1 or os.geteuid() != 0:
         return reject()
     os.umask(0o077)
@@ -72,15 +72,24 @@ def main():
                           timeout=5, check=False, env=ENV)
     if virt.returncode or virt.stdout.strip() not in (b"qemu", b"kvm"):
         return reject()
-    # The allowlist comes from the independently provisioned root-owned
-    # CI seed, never from the SSH client or its uploaded envelope.
+    # The allowlist comes from the root-owned CI seed or the reviewed
+    # administrative client command, never from its uploaded envelope.
     try:
-        if any((MANIFEST.parent / name).exists() for name in NAMES):
+        if any((MANIFEST.parent / name).exists() or (MANIFEST.parent / name).is_symlink()
+               for name in NAMES):
             raise ValueError("Unexpected preinstalled bootstrap")
-        info = MANIFEST.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077 or info.st_size > 1024:
-            raise ValueError("Untrusted manifest")
-        manifest = json.loads(MANIFEST.read_text("ascii"), object_pairs_hook=unique)
+        if embedded_manifest is None:
+            info = MANIFEST.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077 or info.st_size > 1024:
+                raise ValueError("Untrusted manifest")
+            manifest = json.loads(MANIFEST.read_text("ascii"), object_pairs_hook=unique)
+        else:
+            # This path is invoked only by the already privileged
+            # administrative client. No on-disk receiver or manifest.
+            for path in (MANIFEST, MANIFEST.parent / "receive-bootstrap.py"):
+                if path.exists() or path.is_symlink():
+                    raise ValueError("Guest has preinstalled delivery component")
+            manifest = embedded_manifest
         signal.signal(signal.SIGALRM, deadline)
         signal.alarm(20)
         try:
