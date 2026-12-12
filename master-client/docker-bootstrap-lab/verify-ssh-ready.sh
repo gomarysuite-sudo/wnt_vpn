@@ -52,5 +52,16 @@ systemctl is-active --quiet ssh.service
 systemd-run --quiet --unit=wnt-ssh-lab-journal --property=RuntimeMaxSec=1800 \
     /bin/sh /usr/local/lib/wnt-docker-lab/ssh-journal-categories.sh
 systemctl is-active --quiet wnt-ssh-lab-journal.service
+mark package-idle
+# Only this disposable guest: avoid scheduled APT jobs racing the
+# installation. Do not interrupt a running package transaction.
+systemctl stop apt-daily.timer apt-daily-upgrade.timer
+attempt=0
+while systemctl is-active --quiet apt-daily.service ||
+      systemctl is-active --quiet apt-daily-upgrade.service; do
+    attempt=$((attempt+1))
+    [ "$attempt" -le 120 ]
+    sleep 2
+done
 mark ready
 printf 'WNT_SSH_READY:%s\n' "$1"
