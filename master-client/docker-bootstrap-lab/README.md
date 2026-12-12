@@ -190,3 +190,39 @@ not a production obfuscation policy. No real VPS, persistent VPN
 configuration, public traffic, firewall enforcement, independent
 release signatures or Master GUI activation is authorized. The new
 gate must pass CI before claiming it works.
+
+
+## Xray deployment after WireGuard and AmneziaWG
+
+The admin VM job now retrieves the same pinned Xray v26.10.31 archive
+as the standalone Xray lab. The existing archive verifier enforces
+the reviewed exact archive size, SHA-256 and executable format. The
+SSH command composes the two reviewed local modules (VPS fixture
+profile and guest deployment) and embeds the verified executable
+size and digest. The binary is streamed through authenticated SSH
+stdin, revalidated and privately staged in the guest.
+
+Admission checks TCP 443 on both IPv4 and IPv6 and configured Docker
+bindings, including stopped containers. It checks all enumerated
+route tables and Docker IPAM against 192.0.2.8/29. A scratch image
+contains only the verified executable. A nonroot read-only server
+container with no added capabilities or devices publishes guest
+loopback TCP 443 to internal TCP 18443. A private config is mounted
+read-only. The guest verifies the container network namespace and
+removes its default route; the local cover TLS fixture and synthetic
+HTTP sink listen only on the dedicated bridge gateway. The client
+uses the loopback published endpoint, not the container address.
+The test requires authenticated nonce-bearing HTTP traffic, refusal
+of incorrect UUID and REALITY key, successful traffic again, and
+an unchanged unrelated sentinel. No public target is contacted by
+the test traffic. Cleanup removes recorded owned resources and
+checks actual TCP listener reacquisition (allowing TIME_WAIT only
+after the test).
+
+This is a third sequential VM deployment gate, not simultaneous
+deployment or persistent service installation. The existing
+standalone traffic fixture uses a different topology. Passing that
+fixture alone is not evidence that the new VM bridge path works.
+No public VPS, production cover destination, independent release
+signature, Internet forwarding, persistent configuration, production
+firewall or Master GUI activation is authorized.
