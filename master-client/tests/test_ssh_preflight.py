@@ -150,6 +150,20 @@ class PreflightTests(unittest.TestCase):
             transport.open_session.assert_not_called()
             transport.auth_password.assert_called_once_with("lab", self.password, fallback=False)
 
+    def test_session_refusal_uses_fixed_reason_without_peer_text(self):
+        with patch("wnt_master.ssh_preflight.socket.create_connection"), patch(
+                "paramiko.Transport") as constructor:
+            transport = constructor.return_value
+            transport.get_remote_server_key.return_value = self.key
+            transport.is_authenticated.return_value = True
+            transport.open_session.side_effect = paramiko.ChannelException(
+                1, "Untrusted remote text " + self.password)
+            with self.assertRaisesRegex(ApiError, "SSH session refused: administratively prohibited") as caught:
+                probe("127.0.0.1", self.port, "lab", self.password,
+                      _fingerprint(self.key), confirmed=True)
+            self.assertNotIn(self.password, str(caught.exception))
+            transport.auth_password.assert_called_once_with("lab", self.password, fallback=False)
+
     def test_strict_probe_output(self):
         self.assertFalse(_parse(RESPONSE.replace(b"24.04", b"99.00")).supported)
         self.assertFalse(_parse(RESPONSE.replace(b"privileged=yes", b"privileged=no")).ready_for_review)
