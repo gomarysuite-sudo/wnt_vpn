@@ -18,7 +18,7 @@ import paramiko
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from wnt_master.api import ApiError
-from wnt_master.ssh_preflight import _fingerprint, probe
+from wnt_master.ssh_preflight import SESSION_TIMEOUT, _fingerprint, probe
 
 HOST = "127.0.0.1"
 USER = "wntlab"
@@ -82,8 +82,8 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
         if not transport.is_authenticated():
             raise ApiError("SSH authentication rejected")
         transport.set_keepalive(15)
-        channel = transport.open_session(timeout=8)
-        channel.settimeout(8)
+        channel = transport.open_session(timeout=SESSION_TIMEOUT)
+        channel.settimeout(SESSION_TIMEOUT)
         if operation == "wireguard":
             source = (SOURCE / "wireguard_deployment.py").read_text("ascii")
             channel.exec_command("sudo -n -- /usr/bin/systemd-run --quiet --wait --pipe --collect "
