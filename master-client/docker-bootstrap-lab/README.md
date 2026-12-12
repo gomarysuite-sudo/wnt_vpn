@@ -80,3 +80,36 @@ fixture. The digest manifest is derived from the reviewed checkout at
 CI time, not a separately signed release manifest. Production bootstrap
 trust and delivery to an ordinary unprepared VPS remain subsequent gates.
 The local validation tests do not require root or network access.
+
+
+## Administrative SSH without preinstalled installer components
+
+CI now requires two separate VM scenarios: the existing restricted
+receiver fixture and an administrative account fixture. The second has
+ordinary password-authenticated administrative sudo only in the disposable
+VM. It contains neither installer script, receiver nor digest manifest
+before SSH. The readiness check explicitly verifies their absence.
+The test-only marker, account provisioning, SSH policy and diagnostics
+remain in the cloud seed. Nothing in this scenario is an authorization
+mechanism for production hosts.
+
+The administrative client derives the digest allowlist from the reviewed
+checkout and sends the fixed receiver source as one shell-quoted Python
+argument over the host-key-pinned SSH session. Only the two script bytes
+are supplied on stdin; the manifest is embedded in the separate fixed
+command. No caller-supplied commands, paths or source are accepted by
+the client helper. It still requires a literal loopback destination,
+CI environment guards and explicit approval. The remote receiver checks
+the disposable marker, VM type, absence of preinstalled components and
+both digests, rejects altered content, and stages the verified scripts
+under a private root directory. Both scenarios must independently prove
+wrong host pin rejection, initial absence of Docker, tampered bundle
+rejection without state change, real install and container run, and
+idempotent rerun.
+
+This approach trusts the already-authorized administrative client and
+reviewed checkout; it does not establish a separately signed release
+chain. Ordinary VPS support, sudo password prompts, root login workflow,
+production authorization and confirmation binding, remote recovery,
+VPN bundles and Master GUI remain unimplemented. Both VM jobs must pass
+before this new administrative installation path is considered verified.
