@@ -226,3 +226,38 @@ fixture alone is not evidence that the new VM bridge path works.
 No public VPS, production cover destination, independent release
 signature, Internet forwarding, persistent configuration, production
 firewall or Master GUI activation is authorized.
+
+
+## Joint deployment gate
+
+The admin VM now runs the same three deployment exercises as nested
+lifecycles in one authenticated SSH transaction instead of three
+sequential commands. All individually callable guest entry points and
+the joint entry point use the same advisory host lock. The joint
+receiver validates all three pinned-build binary payloads before
+admission, checks nonoverlapping bridge and tunnel CIDRs, distinct
+TCP/UDP listeners, fresh route/Docker/socket inventory and provisional
+RAM/disk/CPU budgets. AWG uses bridge 192.0.2.16/29 and tunnel
+198.51.100.4/30; WG and Xray retain their existing networks.
+
+While WG and AWG remain running, the Xray server and valid client
+exercise the published TCP endpoint. The joint callback repeats real
+bidirectional WG and AWG traffic and authenticated Xray HTTP traffic
+while all three server containers are live. Individual negative
+identity/revocation tests remain mandatory. After Xray cleanup both
+tunnels must still pass; after AWG cleanup WG must still pass.
+Nested finally blocks unwind in reverse order, with the original
+ownership and inventory checks. The host requires the exact four
+success receipts and a successful command exit. Fixed stage markers
+are the only diagnostic output. Unit tests cover framing, disjoint
+CIDRs, conflicts and modeled error unwinding.
+
+The lock covers the VPN deployment exercise, not unrelated host
+processes or the earlier Docker bootstrap. Admission is not an
+atomic kernel reservation. Real simultaneous execution and resource
+cleanup need CI confirmation; modeled error unwinding does not prove
+recovery after a hard process kill or daemon failure. Services remain
+ephemeral, loopback-published, test-only and default-route-restricted.
+Production transaction persistence, signed authorization, arbitrary
+profile selection, durable rollback, forwarding and GUI execution
+remain disabled.
