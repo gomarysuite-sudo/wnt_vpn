@@ -338,7 +338,7 @@ def main():
             wg_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_WG_DEPLOY_STAGE:(inventory|prerequisites|image|conflict|deploy|tunnel|revoke|cleanup)", line)]
             awg_stages = [line.decode("ascii") for line in lines if re.fullmatch(
-                rb"WNT_AWG_DEPLOY_STAGE:(binary-verify|inventory|prerequisites|image|conflict|deploy|tunnel|revoke|cleanup)", line)]
+                rb"WNT_AWG_DEPLOY_STAGE:(binary-verify|inventory|prerequisites|image|image-pull|image-digest|image-build|image-identity|binary-runtime|conflict|deploy|tunnel|revoke|cleanup)", line)]
             print("Guest AmneziaWG stages:", ", ".join(awg_stages), flush=True)
             print("Guest WireGuard stages:", ", ".join(wg_stages), flush=True)
             print("Guest Docker stages:", ", ".join(docker_stages), flush=True)
