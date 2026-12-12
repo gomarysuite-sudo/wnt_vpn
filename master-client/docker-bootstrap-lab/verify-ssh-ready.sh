@@ -42,11 +42,15 @@ install -d -o root -g root -m 0755 /run/sshd
 settings="$(/usr/sbin/sshd -T -C user=wntlab,host=localhost,addr=10.0.2.2)"
 for line in 'passwordauthentication yes' 'authenticationmethods password' \
     'permitrootlogin no' 'permitemptypasswords no' 'allowusers wntlab' \
-    'allowtcpforwarding no' 'allowagentforwarding no' 'x11forwarding no'; do
+    'allowtcpforwarding no' 'allowagentforwarding no' 'x11forwarding no' \
+    'maxsessions 2'; do
     printf '%s\n' "$settings" | grep -Fxq "$line"
 done
 mark restart
 systemctl restart ssh.service
 systemctl is-active --quiet ssh.service
+systemd-run --quiet --unit=wnt-ssh-lab-journal --property=RuntimeMaxSec=1800 \
+    /bin/sh /usr/local/lib/wnt-docker-lab/ssh-journal-categories.sh
+systemctl is-active --quiet wnt-ssh-lab-journal.service
 mark ready
 printf 'WNT_SSH_READY:%s\n' "$1"
