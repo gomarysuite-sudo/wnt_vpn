@@ -111,18 +111,25 @@ def seed(folder, nonce, password):
         "ssh_genkeytypes": ["ed25519"],
         "ssh_keys": {"ed25519_private": key.read_text(), "ed25519_public": public},
         "ssh_publish_hostkeys": {"enabled": False},
-        "users": [{"name": USER, "lock_passwd": False, "passwd": password_hash,
+        "users": [{"name": USER, "lock_passwd": False, "hashed_passwd": password_hash,
                    "shell": "/bin/sh",
                    "sudo": ['ALL=(root) NOPASSWD: /usr/bin/true "", ' + REMOTE + ' ""']}],
+        "chpasswd": {"expire": False},
         "package_update": False, "package_upgrade": False,
         "write_files": [
             {"path": "/etc/wnt-docker-bootstrap-lab", "permissions": "0600",
              "content": "disposable-cloud-vm-v1\n"},
+            {"path": "/etc/ssh/sshd_config.d/00-wnt-lab.conf", "permissions": "0600",
+             "content": "PasswordAuthentication yes\nAuthenticationMethods password\n"
+                        "PermitRootLogin no\nPermitEmptyPasswords no\n"
+                        "AllowUsers wntlab\nAllowTcpForwarding no\n"
+                        "AllowAgentForwarding no\nX11Forwarding no\n"
+                        "KbdInteractiveAuthentication no\n"},
             *[{"path": "/usr/local/lib/wnt-docker-lab/" + name, "permissions": "0700",
                "content": (source / name).read_text()}
-              for name in ("install-docker.sh", "ssh-bootstrap.sh")],
+              for name in ("install-docker.sh", "ssh-bootstrap.sh", "verify-ssh-ready.sh")],
         ],
-        "runcmd": [["/bin/sh", "-c", "printf 'WNT_SSH_READY:" + nonce + "\\n' > /dev/ttyS1"]],
+        "runcmd": [["/bin/sh", "/usr/local/lib/wnt-docker-lab/verify-ssh-ready.sh", nonce]],
     }
     (folder / "user-data").write_text("#cloud-config\n" + json.dumps(config) + "\n")
     (folder / "meta-data").write_text("instance-id: wnt-ssh-" + nonce + "\nlocal-hostname: wnt-ssh-lab\n")
