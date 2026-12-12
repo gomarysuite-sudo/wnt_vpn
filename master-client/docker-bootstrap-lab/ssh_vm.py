@@ -55,13 +55,36 @@ def command_for(mode):
     return "sudo -n -- /usr/bin/python3 -I -c " + shlex.quote(receiver)
 
 
+def awg_command():
+    folder = Path(os.environ["RUNNER_TEMP"]) / "wnt-awg-bin"
+    manifest, payload = {}, []
+    for name in ("amneziawg-go", "awg"):
+        path = folder / name
+        if path.is_symlink() or not path.is_file() or not 1 <= path.stat().st_size <= 32 * 1024 * 1024:
+            raise ValueError("Invalid reviewed AWG build output")
+        data = path.read_bytes()
+        if not 1 <= len(data) <= 32 * 1024 * 1024:
+            raise ValueError("Invalid AWG binary size")
+        manifest[name] = (len(data), hashlib.sha256(data).hexdigest())
+        payload.append(data)
+    source = (SOURCE / "amneziawg_deployment.py").read_text("ascii")
+    anchor = "EXPECTED_BINARIES = None"
+    if source.count(anchor) != 1:
+        raise ValueError("Unexpected AWG receiver manifest anchor")
+    source = source.replace(anchor, "EXPECTED_BINARIES = " + repr(manifest))
+    return ("sudo -n -- /usr/bin/systemd-run --quiet --wait --pipe --collect "
+            "--unit=wnt-amneziawg-deployment-lab --property=RuntimeMaxSec=1080 "
+            "--property=TimeoutStopSec=15 /usr/bin/python3 -I -c " + shlex.quote(source),
+            payload)
+
+
 def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mode="seeded", operation="bootstrap"):
     if (os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_OS") != "Linux"
             or os.environ.get("WNT_SSH_BOOTSTRAP_LAB") != "1"
             or confirmed is not True or mode not in ("seeded", "admin")
-            or operation not in ("bootstrap", "wireguard")
-            or (operation == "wireguard" and (mode != "admin" or tampered))
+            or operation not in ("bootstrap", "wireguard", "amneziawg")
+            or (operation != "bootstrap" and (mode != "admin" or tampered))
             or type(tampered) is not bool or type(port) is not int or not 1 <= port <= 65535
             or not isinstance(password, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", password)
             or not isinstance(fingerprint, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint)):
@@ -84,7 +107,12 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
         transport.set_keepalive(15)
         channel = transport.open_session(timeout=SESSION_TIMEOUT)
         channel.settimeout(SESSION_TIMEOUT)
-        if operation == "wireguard":
+        if operation == "amneziawg":
+            command, payload = awg_command()
+            channel.exec_command(command)
+            for data in payload:
+                channel.sendall(data)
+        elif operation == "wireguard":
             source = (SOURCE / "wireguard_deployment.py").read_text("ascii")
             channel.exec_command("sudo -n -- /usr/bin/systemd-run --quiet --wait --pipe --collect "
                                  "--unit=wnt-wireguard-deployment-lab --property=RuntimeMaxSec=1080 "
@@ -111,6 +139,10 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
                     raise ApiError("Altered installer was not explicitly rejected")
                 if status != 0:
                     raise ApiError("SSH bootstrap command failed")
+                if operation == "amneziawg":
+                    if bytes(output) != b"WNT_AWG_DEPLOYMENT_OK\n":
+                        raise ApiError("Invalid AmneziaWG deployment receipt")
+                    return True
                 if operation == "wireguard":
                     if bytes(output) != b"WNT_WG_DEPLOYMENT_OK\n":
                         raise ApiError("Invalid WireGuard deployment receipt")
@@ -276,6 +308,8 @@ def main():
         if mode == "admin":
             execute(port, password, fingerprint, confirmed=True, mode=mode, operation="wireguard")
             print("Verified WireGuard deployment, published port traffic, revocation and cleanup on newly provisioned VM.", flush=True)
+            execute(port, password, fingerprint, confirmed=True, mode=mode, operation="amneziawg")
+            print("Verified AmneziaWG deployment, published port traffic, revocation and cleanup on newly provisioned VM.", flush=True)
     finally:
         if vm.poll() is None:
             time.sleep(2)  # flush allowlisted guest journal categories
@@ -303,6 +337,9 @@ def main():
                 rb"WNT_DOCKER_STAGE:(bootstrap-guard-passed|apt-update|apt-install|service-start|daemon-verify)", line)]
             wg_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_WG_DEPLOY_STAGE:(inventory|prerequisites|image|conflict|deploy|tunnel|revoke|cleanup)", line)]
+            awg_stages = [line.decode("ascii") for line in lines if re.fullmatch(
+                rb"WNT_AWG_DEPLOY_STAGE:(binary-verify|inventory|prerequisites|image|conflict|deploy|tunnel|revoke|cleanup)", line)]
+            print("Guest AmneziaWG stages:", ", ".join(awg_stages), flush=True)
             print("Guest WireGuard stages:", ", ".join(wg_stages), flush=True)
             print("Guest Docker stages:", ", ".join(docker_stages), flush=True)
             print("Guest SSH stages:", ", ".join(stages), flush=True)
