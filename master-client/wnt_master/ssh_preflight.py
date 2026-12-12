@@ -106,6 +106,7 @@ def probe(host, port, username, password, expected_fingerprint, *, confirmed=Fal
     except ImportError:
         raise ApiError("Install Master SSH dependencies before preflight") from None
     sock = transport = channel = watchdog = None
+    phase = "connect"
     try:
         sock = socket.create_connection(target, timeout=8)
         transport = paramiko.Transport(sock)
@@ -114,14 +115,18 @@ def probe(host, port, username, password, expected_fingerprint, *, confirmed=Fal
         watchdog = threading.Timer(45 if inventory else 25, transport.close)
         watchdog.daemon = True
         watchdog.start()
+        phase = "host identity"
         transport.start_client(timeout=8)
         if not hmac.compare_digest(_fingerprint(transport.get_remote_server_key()), expected_fingerprint):
             raise ApiError("SSH host key mismatch; no password was sent")
+        phase = "authentication"
         transport.auth_password(username, password, fallback=False)
         if not transport.is_authenticated():
             raise ApiError("SSH authentication rejected")
+        phase = "session"
         channel = transport.open_session(timeout=8)
         channel.settimeout(8)
+        phase = "preflight command"
         channel.exec_command(command)
         channel.shutdown_write()
         output = bytearray()
@@ -143,8 +148,19 @@ def probe(host, port, username, password, expected_fingerprint, *, confirmed=Fal
             time.sleep(0.02)
     except ApiError:
         raise
-    except (OSError, EOFError, ValueError, paramiko.SSHException):
-        raise ApiError("SSH preflight failed; verify network, credentials and host identity") from None
+    except paramiko.ChannelException as error:
+        # RFC 4254 channel-open failure codes; never propagate peer text.
+        reasons = {1: "administratively prohibited", 2: "connection failed",
+                   3: "unknown channel type", 4: "resource shortage"}
+        raise ApiError("SSH session refused: " + reasons.get(error.code, "unknown reason")) from None
+    except paramiko.AuthenticationException:
+        raise ApiError("SSH password authentication rejected or timed out") from None
+    except (OSError, EOFError, ValueError, paramiko.SSHException) as error:
+        category = ("timeout" if isinstance(error, TimeoutError) else
+                    "connection closed" if isinstance(error, EOFError) else
+                    "SSH transport error" if isinstance(error, paramiko.SSHException) else
+                    "network or protocol error")
+        raise ApiError("SSH preflight failed during " + phase + " (" + category + "); verify network, credentials and host identity") from None
     finally:
         if watchdog is not None:
             watchdog.cancel()

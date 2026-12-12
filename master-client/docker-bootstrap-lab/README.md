@@ -40,3 +40,35 @@ before claiming the bootstrap works.
 
 Reference:
 https://ubuntu.com/docs/public-images/public-images-how-to/verify-image-checksum/
+
+
+## Actual SSH bootstrap gate
+
+A second clean overlay of the same verified Ubuntu image runs a real
+OpenSSH server with a disposable user and password. QEMU forwards only
+a dynamically chosen host loopback port to guest SSH. The guest host
+Ed25519 key is generated offline and provisioned through the private
+NoCloud seed; the expected fingerprint is derived independently before
+connection. The seed includes a disposable host private key and password
+hash, is never published, and is destroyed with the guest. The user's sudo
+rules are limited to true and the fixed root-owned bootstrap script with
+no arguments. No general sudo or Docker socket group is granted.
+
+The host-side harness first rejects an intentionally incorrect host pin,
+then uses the existing Master read-only SSH preflight against the actual
+guest. It requires a clean supported system without Docker. The separate
+lab-only SSH executor accepts only the fixed command on literal loopback,
+checks the pinned host fingerprint before password authentication, bounds
+execution time and output, and accepts only a strict successful receipt
+containing the package version and running daemon PID. The root-owned
+guest script invokes the verified bootstrap and a nonroot isolated
+container smoke test. Master preflight must subsequently see Docker;
+a second execution must preserve the version and daemon PID.
+
+The existing local clean-VM gate remains mandatory. Only fixed diagnostic
+stage labels from the SSH guest are printed, not raw cloud-init logs or
+credentials. The VM is discarded even on failure. This does not enable
+installation from the Master GUI, execution on real VPSs, arbitrary SSH
+commands, production inventory locking or remote recovery. The SSH
+bootstrap wrapper is preprovisioned in the test guest: secure delivery
+of the installer to an ordinary VPS remains a subsequent gate.
