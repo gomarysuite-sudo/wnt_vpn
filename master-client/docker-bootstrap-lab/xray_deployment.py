@@ -88,7 +88,7 @@ def occupied_tcp(bindings):
     return occupied
 
 
-def port_free():
+def port_free(*, after_test=False):
     for cid in ids("container"):
         row = inspect("container", cid)
         if (occupied_tcp(row["HostConfig"]["PortBindings"])
@@ -98,8 +98,16 @@ def port_free():
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as v4:
             with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as v6:
                 v6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                # After the local TCP test, closed connections may still be
+                # in TIME_WAIT. Require actual listener acquisition without
+                # SO_REUSEPORT; never relax the initial admission check.
+                if after_test:
+                    for sock in (v4, v6):
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 v4.bind(("0.0.0.0", PUBLISH_PORT))
                 v6.bind(("::", PUBLISH_PORT))
+                v4.listen(1)
+                v6.listen(1)
     except OSError:
         return False
     return True
@@ -456,7 +464,7 @@ def deploy(folder, core):
                 failures.append("image")
         if failures or ids("container") != before_containers or ids("network") != before_networks:
             raise RuntimeError("Resource cleanup failed")
-    if not port_free():
+    if not port_free(after_test=True):
         raise RuntimeError("TCP port not released")
     print("WNT_XRAY_DEPLOYMENT_OK", flush=True)
 
