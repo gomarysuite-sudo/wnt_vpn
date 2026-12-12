@@ -18,8 +18,8 @@ PORT = 51821
 PARAMS = {"H1": "101", "H2": "102", "H3": "103", "H4": "104", "S1": "16", "S2": "24"}
 MAX_BINARY = 32 * 1024 * 1024
 BINARIES = ("amneziawg-go", "awg")
-BRIDGE = ipaddress.ip_network("192.0.2.0/29")
-TUNNEL = ipaddress.ip_network("198.51.100.0/30")
+BRIDGE = ipaddress.ip_network("192.0.2.16/29")
+TUNNEL = ipaddress.ip_network("198.51.100.4/30")
 ID = re.compile(r"[a-f0-9]{64}")
 EXPECTED_BINARIES = None
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C",
@@ -167,7 +167,7 @@ def main():
             or run("/usr/bin/systemd-detect-virt") not in ("qemu", "kvm")):
         raise RuntimeError("Disposable VM required")
     os.umask(0o077)
-    with open("/run/lock/wnt-amneziawg-deployment-lab.lock", "a") as lock:
+    with open("/run/lock/wnt-vpn-deployment-lab.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with tempfile.TemporaryDirectory(prefix="wnt-awg-payload-", dir="/var/tmp") as folder:
             stage("binary-verify")
@@ -175,7 +175,7 @@ def main():
             deploy(Path(folder))
 
 
-def deploy(payload):
+def deploy(payload, *, alongside=None):
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
     if not subnet_clear() or not port_free():
@@ -280,7 +280,7 @@ def deploy(payload):
                      "--label", label, network)
         if not ID.fullmatch(nid):
             raise RuntimeError("Unexpected network ID")
-        server = create(network + "-server", "--network", network, "--ip", "192.0.2.2",
+        server = create(network + "-server", "--network", network, "--ip", "192.0.2.18",
                         "--publish", "127.0.0.1:51821:51821/udp",
                         "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW",
                         "--device", "/dev/net/tun:/dev/net/tun:rw",
@@ -333,25 +333,25 @@ def deploy(payload):
         params = "".join(f"{key} = {value}\n" for key, value in PARAMS.items())
         inside("awg", "setconf", "labawg0", "/dev/stdin", data=(
             "[Interface]\nPrivateKey = "+server_key+"\nListenPort = 51821\n"+params+
-            "[Peer]\nPublicKey = "+client_pub+"\nAllowedIPs = 198.51.100.2/32\n"))
-        inside("ip", "addr", "add", "198.51.100.1/30", "dev", "labawg0")
+            "[Peer]\nPublicKey = "+client_pub+"\nAllowedIPs = 198.51.100.6/32\n"))
+        inside("ip", "addr", "add", "198.51.100.5/30", "dev", "labawg0")
         inside("ip", "link", "set", "labawg0", "up")
         run(tool, "setconf", iface, "/dev/stdin", data=(
             "[Interface]\nPrivateKey = "+client_key+"\n"+params+
             "[Peer]\nPublicKey = "+server_pub+
-            "\nAllowedIPs = 198.51.100.1/32\nEndpoint = 127.0.0.1:51821\n"))
+            "\nAllowedIPs = 198.51.100.5/32\nEndpoint = 127.0.0.1:51821\n"))
         for observed in (inside("awg", "showconf", "labawg0"), run(tool, "showconf", iface)):
             for key, value in PARAMS.items():
                 if not re.search(r"^" + key + r"\s*=\s*" + value + r"$", observed, re.M):
                     raise RuntimeError("Missing fixed AWG test parameter")
-        run("/usr/sbin/ip", "addr", "add", "198.51.100.2/32", "dev", iface)
+        run("/usr/sbin/ip", "addr", "add", "198.51.100.6/32", "dev", iface)
         run("/usr/sbin/ip", "link", "set", iface, "up")
-        run("/usr/sbin/ip", "route", "add", "198.51.100.1/32", "dev", iface)
-        route = json.loads(run("/usr/sbin/ip", "-j", "route", "get", "198.51.100.1"))
+        run("/usr/sbin/ip", "route", "add", "198.51.100.5/32", "dev", iface)
+        route = json.loads(run("/usr/sbin/ip", "-j", "route", "get", "198.51.100.5"))
         if len(route) != 1 or route[0]["dev"] != iface:
             raise RuntimeError("Wrong tunnel route")
-        run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.1")
-        inside("ping", "-I", "labawg0", "-n", "-c", "3", "-W", "3", "198.51.100.2")
+        run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.5")
+        inside("ping", "-I", "labawg0", "-n", "-c", "3", "-W", "3", "198.51.100.6")
         for handshake, transfer, peer in (
             (inside("awg", "show", "labawg0", "latest-handshakes"),
              inside("awg", "show", "labawg0", "transfer"), client_pub),
@@ -360,13 +360,21 @@ def deploy(payload):
             h, t = handshake.split(), transfer.split()
             if len(h) != 2 or h[0] != peer or int(h[1]) <= 0 or len(t) != 3 or t[0] != peer or min(map(int, t[1:])) <= 0:
                 raise RuntimeError("Encrypted traffic not verified")
+        if alongside is not None:
+            def health():
+                if not inspect("container", server)["State"]["Running"]:
+                    raise RuntimeError("Concurrent awg server stopped")
+                run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.5")
+                inside("ping", "-I", "labawg0", "-n", "-c", "3", "-W", "3", "198.51.100.6")
+            alongside(health)
+            health()
         stage("revoke")
         inside("awg", "set", "labawg0", "peer", client_pub, "remove")
         if inside("awg", "show", "labawg0", "peers"):
             raise RuntimeError("Peer removal failed")
         run("/usr/bin/ping", "-I", iface, "-n", "-c", "1", "-W", "2",
-            "198.51.100.1", expected=(1,))
-        run("/usr/bin/ping", "-n", "-c", "1", "-W", "2", "192.0.2.2")
+            "198.51.100.5", expected=(1,))
+        run("/usr/bin/ping", "-n", "-c", "1", "-W", "2", "192.0.2.18")
         if (not inspect("container", server)["State"]["Running"]
                 or inspect("container", sentinel) != sentinel_before):
             raise RuntimeError("Unexpected container loss")

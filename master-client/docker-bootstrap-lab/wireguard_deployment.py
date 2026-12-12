@@ -120,12 +120,12 @@ def main():
             or run("/usr/bin/systemd-detect-virt") not in ("qemu", "kvm")):
         raise RuntimeError("Disposable VM required")
     os.umask(0o077)
-    with open("/run/lock/wnt-wireguard-deployment-lab.lock", "a") as lock:
+    with open("/run/lock/wnt-vpn-deployment-lab.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         deploy()
 
 
-def deploy():
+def deploy(*, alongside=None):
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
     if not subnet_clear() or not port_free():
@@ -259,6 +259,14 @@ def deploy():
             h, t = handshake.split(), transfer.split()
             if len(h) != 2 or h[0] != peer or int(h[1]) <= 0 or len(t) != 3 or t[0] != peer or min(map(int, t[1:])) <= 0:
                 raise RuntimeError("Encrypted traffic not verified")
+        if alongside is not None:
+            def health():
+                if not inspect("container", server)["State"]["Running"]:
+                    raise RuntimeError("Concurrent wg server stopped")
+                run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.1")
+                inside("ping", "-I", "labwg0", "-n", "-c", "3", "-W", "3", "198.51.100.2")
+            alongside(health)
+            health()
         stage("revoke")
         inside("wg", "set", "labwg0", "peer", client_pub, "remove")
         if inside("wg", "show", "labwg0", "peers"):
