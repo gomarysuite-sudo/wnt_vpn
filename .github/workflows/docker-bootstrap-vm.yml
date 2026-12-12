@@ -13,6 +13,10 @@ permissions:
   contents: read
 jobs:
   guest:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [seeded, admin]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -75,4 +79,4 @@ jobs:
           fi
           echo "Verified clean VM Docker installation, idempotent rerun and isolated container execution."
           mkdir -m 700 "$lab/ssh-guest"
-          WNT_SSH_BOOTSTRAP_LAB=1 python master-client/docker-bootstrap-lab/ssh_vm.py "$lab/$image" "$lab/ssh-guest"
+          WNT_SSH_BOOTSTRAP_LAB=1 python master-client/docker-bootstrap-lab/ssh_vm.py "$lab/$image" "$lab/ssh-guest" "${{ matrix.mode }}"

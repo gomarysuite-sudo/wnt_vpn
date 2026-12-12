@@ -10,7 +10,8 @@ mark() {
     printf "WNT_SSH_STAGE:%s\\n" "$stage"
 }
 mark entry
-[ "$#" = 1 ]
+[ "$#" = 1 ] || { [ "$#" = 2 ] && [ "$2" = admin ]; }
+mode="${2:-seeded}"
 case "$1" in *[!0-9a-f]*|"") exit 1 ;; esac
 [ "${#1}" = 32 ]
 [ "$(id -u)" = 0 ]
@@ -35,12 +36,20 @@ for name in install-docker.sh ssh-bootstrap.sh; do
     [ ! -e "/usr/local/lib/wnt-docker-lab/$name" ]
     [ ! -L "/usr/local/lib/wnt-docker-lab/$name" ]
 done
-[ "$(stat -c '%u:%a' /usr/local/lib/wnt-docker-lab/receive-bootstrap.py)" = 0:700 ]
-[ "$(stat -c '%u:%a' /usr/local/lib/wnt-docker-lab/delivery-manifest.json)" = 0:600 ]
 visudo -c >/dev/null
 runuser -u wntlab -- sudo -n -- /usr/bin/true
-if runuser -u wntlab -- sudo -n -- /usr/bin/id >/dev/null 2>&1; then
-    exit 1
+if [ "$mode" = admin ]; then
+    for name in receive-bootstrap.py delivery-manifest.json; do
+        [ ! -e "/usr/local/lib/wnt-docker-lab/$name" ]
+        [ ! -L "/usr/local/lib/wnt-docker-lab/$name" ]
+    done
+    [ "$(runuser -u wntlab -- sudo -n -- /usr/bin/id -u)" = 0 ]
+else
+    [ "$(stat -c '%u:%a' /usr/local/lib/wnt-docker-lab/receive-bootstrap.py)" = 0:700 ]
+    [ "$(stat -c '%u:%a' /usr/local/lib/wnt-docker-lab/delivery-manifest.json)" = 0:600 ]
+    if runuser -u wntlab -- sudo -n -- /usr/bin/id >/dev/null 2>&1; then
+        exit 1
+    fi
 fi
 mark sshd
 # Socket activation may not have created the runtime directory yet.

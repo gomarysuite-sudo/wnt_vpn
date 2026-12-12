@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
@@ -36,11 +37,29 @@ def bundle(*, tampered=False):
                        for name, data in files.items()}, separators=(",", ":")).encode("ascii")
 
 
-def execute(port, password, fingerprint, *, confirmed=False, tampered=False):
+def command_for(mode):
+    if mode == "seeded":
+        return COMMAND
+    if mode != "admin":
+        raise ValueError("Unknown laboratory mode")
+    # No user input, uploaded bytes or remote-provided text enters this
+    # command. The source and expected digests are from the same reviewed
+    # local checkout. Shell quoting preserves a single Python argument.
+    receiver = (SOURCE / "receive-bootstrap.py").read_text("ascii")
+    entry = "sys.exit(main())"
+    if receiver.count(entry) != 1:
+        raise ValueError("Unexpected receiver entry point")
+    manifest = {name: hashlib.sha256((SOURCE / name).read_bytes()).hexdigest()
+                for name in NAMES}
+    receiver = receiver.replace(entry, "sys.exit(main(embedded_manifest=" + repr(manifest) + "))")
+    return "sudo -n -- /usr/bin/python3 -I -c " + shlex.quote(receiver)
+
+
+def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mode="seeded"):
     if (os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_OS") != "Linux"
             or os.environ.get("WNT_SSH_BOOTSTRAP_LAB") != "1"
-            or confirmed is not True or type(tampered) is not bool or type(port) is not int or not 1 <= port <= 65535
+            or confirmed is not True or mode not in ("seeded", "admin") or type(tampered) is not bool or type(port) is not int or not 1 <= port <= 65535
             or not isinstance(password, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", password)
             or not isinstance(fingerprint, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint)):
         raise ApiError("Explicit disposable SSH laboratory approval required")
@@ -62,7 +81,7 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False):
         transport.set_keepalive(15)
         channel = transport.open_session(timeout=8)
         channel.settimeout(8)
-        channel.exec_command(COMMAND)
+        channel.exec_command(command_for(mode))
         channel.sendall(bundle(tampered=tampered))
         channel.shutdown_write()
         output = bytearray()
@@ -107,7 +126,7 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False):
                     pass
 
 
-def seed(folder, nonce, password):
+def seed(folder, nonce, password, mode):
     source = Path(__file__).resolve().parent
     key = folder / "host-ed25519"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
@@ -155,6 +174,13 @@ def seed(folder, nonce, password):
         ],
         "runcmd": [["/bin/sh", "/usr/local/lib/wnt-docker-lab/verify-ssh-ready.sh", nonce]],
     }
+    if mode == "admin":
+        # Ordinary administrative sudo, exclusively in this disposable VM.
+        # No WNT receiver, manifest or installer is installed by cloud-init.
+        config["users"][0]["sudo"] = ["ALL=(ALL) NOPASSWD: ALL"]
+        config["write_files"] = [row for row in config["write_files"] if
+            row["path"] not in (REMOTE, "/usr/local/lib/wnt-docker-lab/delivery-manifest.json")]
+        config["runcmd"][0].append("admin")
     (folder / "user-data").write_text("#cloud-config\n" + json.dumps(config) + "\n")
     (folder / "meta-data").write_text("instance-id: wnt-ssh-" + nonce + "\nlocal-hostname: wnt-ssh-lab\n")
     subprocess.run(["cloud-localds", str(folder/"seed.img"), str(folder/"user-data"),
@@ -163,7 +189,7 @@ def seed(folder, nonce, password):
 
 
 def main():
-    if (len(sys.argv) != 3 or os.environ.get("GITHUB_ACTIONS") != "true"
+    if (len(sys.argv) != 4 or sys.argv[3] not in ("seeded", "admin") or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_OS") != "Linux"
             or os.environ.get("WNT_SSH_BOOTSTRAP_LAB") != "1" or os.geteuid() == 0):
         raise RuntimeError("Disposable hosted SSH laboratory required")
@@ -175,7 +201,8 @@ def main():
     if folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
         raise RuntimeError("Private laboratory directory required")
     nonce, password = secrets.token_hex(16), secrets.token_urlsafe(32)
-    fingerprint = seed(folder, nonce, password)
+    mode = sys.argv[3]
+    fingerprint = seed(folder, nonce, password, mode)
     disk = folder / "guest.qcow2"
     subprocess.run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2",
                     "-b", str(base), str(disk), "16G"], check=True, timeout=30)
@@ -208,7 +235,7 @@ def main():
         # performing the actual read-only Master preflight.
         wrong = "SHA256:" + ("A" if fingerprint[7] != "A" else "B") + fingerprint[8:]
         try:
-            execute(port, password, wrong, confirmed=True)
+            execute(port, password, wrong, confirmed=True, mode=mode)
         except ApiError as error:
             if "host key mismatch" not in str(error):
                 raise
@@ -220,19 +247,19 @@ def main():
         before = probe(HOST, port, USER, password, fingerprint, confirmed=True)
         if not before.ready_for_review or before.docker_present:
             raise RuntimeError("Guest is not a clean supported VPS")
-        execute(port, password, fingerprint, confirmed=True, tampered=True)
+        execute(port, password, fingerprint, confirmed=True, tampered=True, mode=mode)
         rejected = probe(HOST, port, USER, password, fingerprint, confirmed=True)
         if rejected != before:
             raise RuntimeError("Rejected bundle changed preflight state")
         print("Altered installer rejected; Docker still absent.", flush=True)
-        first = execute(port, password, fingerprint, confirmed=True)
+        first = execute(port, password, fingerprint, confirmed=True, mode=mode)
         after = probe(HOST, port, USER, password, fingerprint, confirmed=True)
         if not after.ready_for_review or not after.docker_present:
             raise RuntimeError("Docker missing after remote bootstrap")
-        second = execute(port, password, fingerprint, confirmed=True)
+        second = execute(port, password, fingerprint, confirmed=True, mode=mode)
         if first != second:
             raise RuntimeError("SSH rerun changed package version or daemon PID")
-        print("Verified actual Master preflight, digest-checked SSH installer delivery, container execution and idempotent rerun.", flush=True)
+        print("Verified actual Master preflight, digest-checked SSH installer delivery, container execution and idempotent rerun in " + mode + " mode.", flush=True)
     finally:
         if vm.poll() is None:
             time.sleep(2)  # flush allowlisted guest journal categories
