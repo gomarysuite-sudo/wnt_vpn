@@ -10,21 +10,33 @@ umask 077
 [ "$(cat /etc/wnt-docker-bootstrap-lab)" = disposable-cloud-vm-v1 ]
 case "$(systemd-detect-virt)" in qemu|kvm) ;; *) exit 1 ;; esac
 exec 3>&1
-exec >/dev/ttyS1 2>&1
+exec </dev/null >/dev/ttyS1 2>&1
+stage=bootstrap-lock
+trap 'status=$?; if [ "$status" -ne 0 ]; then printf "WNT_SSH_FAIL:%s:%s\\n" "$stage" "$status"; fi' EXIT
 exec 8>/run/lock/wnt-ssh-bootstrap-lab.lock
 flock -w 30 8
 export WNT_DOCKER_BOOTSTRAP_LAB=1
+stage=bootstrap
 printf '%s\n' 'WNT_SSH_STAGE:bootstrap'
-/bin/sh /usr/local/lib/wnt-docker-lab/install-docker.sh
+# Use a bounded systemd transient unit for package work. Do not retain
+# the SSH channel's receipt descriptor in APT or any daemon children.
+# The unit inherits neither the interactive SSH session nor its stdin.
+systemd-run --quiet --wait --pipe --collect \
+    --unit=wnt-docker-bootstrap-lab \
+    --property=RuntimeMaxSec=840 --property=TimeoutStopSec=15 \
+    /usr/bin/env WNT_DOCKER_BOOTSTRAP_LAB=1 \
+    /bin/sh /usr/local/lib/wnt-docker-lab/install-docker.sh 3>&-
+stage=verify-daemon
 version="$(dpkg-query -W -f='${Version}' docker.io)"
 pid="$(systemctl show docker.service -p MainPID --value)"
 [ "$pid" -gt 1 ]
+stage=container-test
 printf '%s\n' 'WNT_SSH_STAGE:container-test'
 if [ "$(dpkg-query -W -f='${db:Status-Status}' busybox-static 2>/dev/null || true)" != installed ]; then
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 \
+    DEBIAN_FRONTEND=noninteractive timeout --kill-after=15s 180s apt-get -o DPkg::Lock::Timeout=120 \
         -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
         -o Acquire::AllowInsecureRepositories=false \
-        -o APT::Get::AllowUnauthenticated=false --no-install-recommends -y install busybox-static
+        -o APT::Get::AllowUnauthenticated=false --no-install-recommends -y install busybox-static 3>&-
 fi
 folder="$(mktemp -d)"
 image=
@@ -34,6 +46,9 @@ docker_local() {
 cleanup() {
     status=$?
     trap - EXIT
+    if [ "$status" -ne 0 ]; then
+        printf "WNT_SSH_FAIL:%s:%s\\n" "$stage" "$status"
+    fi
     if [ -n "$image" ]; then
         docker_local image rm "$image" || status=1
     fi
@@ -50,4 +65,5 @@ result="$(docker_local run --rm --pull never --network none --read-only \
 [ "$result" = WNT_CONTAINER_OK ]
 docker_local image rm "$image"
 image=
+stage=receipt
 printf 'WNT_SSH_BOOTSTRAP=1\nversion=%s\npid=%s\ncontainer=ok\n' "$version" "$pid" >&3
