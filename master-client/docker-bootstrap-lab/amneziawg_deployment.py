@@ -1,5 +1,4 @@
 """Root-only disposable VM gate; no production installer or public endpoint."""
-import base64
 import hashlib
 import hmac
 import ipaddress
@@ -136,7 +135,7 @@ def receive_binaries(folder):
         data = sys.stdin.buffer.read(size)
         if len(data) != size or not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest):
             raise RuntimeError("Binary verification failed")
-        if data[:6] != b"\\x7fELF\\x02\\x01" or data[18:20] != b"\\x3e\\x00":
+        if data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\x3e\x00":
             raise RuntimeError("Expected Linux AMD64 ELF")
         path = folder / name
         with path.open("xb") as stream:
@@ -187,7 +186,6 @@ def deploy(payload):
     label = "wnt.vm.lab=" + suffix
     created = []
     nid = image_id = None
-    iface_created = False
     client = None
     try:
         stage("image")
@@ -207,10 +205,10 @@ def deploy(payload):
                 "&& apt-get -o APT::Get::AllowUnauthenticated=false "
                 "-y --no-install-recommends install iproute2 iputils-ping "
                 "&& rm -rf /var/lib/apt/lists/*\n"
-                "COPY --chmod=0555 amneziawg-go /usr/local/bin/amneziawg-go\\n"
-                "COPY --chmod=0555 awg /usr/local/bin/awg\\n"
-                "ENV LOG_LEVEL=silent\\n"
-                "ENTRYPOINT [\"/usr/bin/sleep\",\"infinity\"]\\n", encoding="ascii")
+                "COPY --chmod=0555 amneziawg-go /usr/local/bin/amneziawg-go\n"
+                "COPY --chmod=0555 awg /usr/local/bin/awg\n"
+                "ENV LOG_LEVEL=silent\n"
+                "ENTRYPOINT [\"/usr/bin/sleep\",\"infinity\"]\n", encoding="ascii")
             docker("build", "--label", label, "--tag", tag, folder, timeout=600)
         image_id = docker("image", "inspect", "--format", "{{.Id}}", tag)
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
@@ -279,7 +277,7 @@ def deploy(payload):
         stage("tunnel")
         tool = str(payload / "awg")
         # No host AWG state may pre-exist. The VM is discarded afterwards.
-        if Path("/run/amneziawg").exists():
+        if Path("/run/amneziawg").exists() or Path("/run/amneziawg").is_symlink():
             raise RuntimeError("Unexpected existing AWG UAPI state")
         client = subprocess.Popen([str(payload / "amneziawg-go"), "-f", iface],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -290,30 +288,29 @@ def deploy(payload):
                 raise RuntimeError("AWG engine exited")
             if ("labawg0" in inside("awg", "show", "interfaces").split()
                     and iface in run(tool, "show", "interfaces").split()):
-                iface_created = True
                 break
             time.sleep(0.2)
         else:
             raise RuntimeError("AWG readiness timeout")
         server_key = inside("awg", "genkey")
-        server_pub = inside("awg", "pubkey", data=server_key+"\\n")
+        server_pub = inside("awg", "pubkey", data=server_key+"\n")
         client_key = run(tool, "genkey")
-        client_pub = run(tool, "pubkey", data=client_key+"\\n")
+        client_pub = run(tool, "pubkey", data=client_key+"\n")
         if server_pub == client_pub:
             raise RuntimeError("Duplicate peer keys")
-        params = "".join(f"{key} = {value}\\n" for key, value in PARAMS.items())
+        params = "".join(f"{key} = {value}\n" for key, value in PARAMS.items())
         inside("awg", "setconf", "labawg0", "/dev/stdin", data=(
-            "[Interface]\\nPrivateKey = "+server_key+"\\nListenPort = 51821\\n"+params+
-            "[Peer]\\nPublicKey = "+client_pub+"\\nAllowedIPs = 198.51.100.2/32\\n"))
+            "[Interface]\nPrivateKey = "+server_key+"\nListenPort = 51821\n"+params+
+            "[Peer]\nPublicKey = "+client_pub+"\nAllowedIPs = 198.51.100.2/32\n"))
         inside("ip", "addr", "add", "198.51.100.1/30", "dev", "labawg0")
         inside("ip", "link", "set", "labawg0", "up")
         run(tool, "setconf", iface, "/dev/stdin", data=(
-            "[Interface]\\nPrivateKey = "+client_key+"\\n"+params+
-            "[Peer]\\nPublicKey = "+server_pub+
-            "\\nAllowedIPs = 198.51.100.1/32\\nEndpoint = 127.0.0.1:51821\\n"))
+            "[Interface]\nPrivateKey = "+client_key+"\n"+params+
+            "[Peer]\nPublicKey = "+server_pub+
+            "\nAllowedIPs = 198.51.100.1/32\nEndpoint = 127.0.0.1:51821\n"))
         for observed in (inside("awg", "showconf", "labawg0"), run(tool, "showconf", iface)):
             for key, value in PARAMS.items():
-                if not re.search(r"^" + key + r"\\s*=\\s*" + value + r"$", observed, re.M):
+                if not re.search(r"^" + key + r"\s*=\s*" + value + r"$", observed, re.M):
                     raise RuntimeError("Missing fixed AWG test parameter")
         run("/usr/sbin/ip", "addr", "add", "198.51.100.2/32", "dev", iface)
         run("/usr/sbin/ip", "link", "set", iface, "up")
