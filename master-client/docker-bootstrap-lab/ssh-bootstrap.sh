@@ -1,5 +1,5 @@
 #!/bin/sh
-# Only installed by the disposable CI seed; never shipped as a remote shell API.
+# Executed only from the verified root-owned disposable CI staging directory.
 set -eu
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
@@ -9,6 +9,9 @@ umask 077
 [ ! -L /etc/wnt-docker-bootstrap-lab ]
 [ "$(cat /etc/wnt-docker-bootstrap-lab)" = disposable-cloud-vm-v1 ]
 case "$(systemd-detect-virt)" in qemu|kvm) ;; *) exit 1 ;; esac
+bundle_dir="$(dirname -- "$0")"
+[ -f "$bundle_dir/install-docker.sh" ]
+[ ! -L "$bundle_dir/install-docker.sh" ]
 exec 3>&1
 exec </dev/null >/dev/ttyS1 2>&1
 stage=bootstrap-lock
@@ -25,7 +28,7 @@ systemd-run --quiet --wait --pipe --collect \
     --unit=wnt-docker-bootstrap-lab \
     --property=RuntimeMaxSec=840 --property=TimeoutStopSec=15 \
     /usr/bin/env WNT_DOCKER_BOOTSTRAP_LAB=1 \
-    /bin/sh /usr/local/lib/wnt-docker-lab/install-docker.sh 3>&-
+    /bin/sh "$bundle_dir/install-docker.sh" 3>&-
 stage=verify-daemon
 version="$(dpkg-query -W -f='${Version}' docker.io)"
 pid="$(systemctl show docker.service -p MainPID --value)"

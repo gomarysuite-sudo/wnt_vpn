@@ -1,7 +1,7 @@
 # Master Docker bootstrap: clean Ubuntu VM laboratory
 
 This is the first actual Docker installation gate, independent of the
-AmneziaWG container CI. It is not wired into Master or callable over SSH.
+AmneziaWG container CI. The first gate executes locally; the second exercises SSH delivery below.
 The fixed script requires a lab marker, explicit environment approval,
 root, QEMU/KVM virtualization and Ubuntu 24.04 x86-64. The marker is
 supplied only by the disposable CI NoCloud seed. These are laboratory
@@ -51,7 +51,7 @@ Ed25519 key is generated offline and provisioned through the private
 NoCloud seed; the expected fingerprint is derived independently before
 connection. The seed includes a disposable host private key and password
 hash, is never published, and is destroyed with the guest. The user's sudo
-rules are limited to true and the fixed root-owned bootstrap script with
+rules are limited to true and a fixed root-owned bundle receiver with
 no arguments. No general sudo or Docker socket group is granted.
 
 The host-side harness first rejects an intentionally incorrect host pin,
@@ -60,15 +60,23 @@ guest. It requires a clean supported system without Docker. The separate
 lab-only SSH executor accepts only the fixed command on literal loopback,
 checks the pinned host fingerprint before password authentication, bounds
 execution time and output, and accepts only a strict successful receipt
-containing the package version and running daemon PID. The root-owned
-guest script invokes the verified bootstrap and a nonroot isolated
-container smoke test. Master preflight must subsequently see Docker;
+containing the package version and running daemon PID. The client streams exactly two base64-encoded scripts in a bounded JSON
+object over authenticated SSH stdin. The guest initially contains neither
+script. A root-owned, independently seeded manifest pins both SHA-256
+digests. The receiver checks the whole envelope, exact names, duplicate
+keys, canonical base64, size limits and both digests before staging any
+file in a private root-owned temporary directory. It rejects modified
+bytes with an explicit failure receipt; Master preflight must still see
+no Docker. Only the valid bundle can invoke the bootstrap and nonroot
+isolated container smoke test. Temporary scripts are removed on exit. Master preflight must subsequently see Docker;
 a second execution must preserve the version and daemon PID.
 
 The existing local clean-VM gate remains mandatory. Only fixed diagnostic
 stage labels from the SSH guest are printed, not raw cloud-init logs or
 credentials. The VM is discarded even on failure. This does not enable
 installation from the Master GUI, execution on real VPSs, arbitrary SSH
-commands, production inventory locking or remote recovery. The SSH
-bootstrap wrapper is preprovisioned in the test guest: secure delivery
-of the installer to an ordinary VPS remains a subsequent gate.
+commands, production inventory locking or remote recovery. The receiver and trusted manifest are still preprovisioned in this test
+fixture. The digest manifest is derived from the reviewed checkout at
+CI time, not a separately signed release manifest. Production bootstrap
+trust and delivery to an ordinary unprepared VPS remain subsequent gates.
+The local validation tests do not require root or network access.

@@ -30,6 +30,13 @@ passwd -u wntlab >/dev/null
 [ "$(passwd -S wntlab | awk '{print $2}')" = P ]
 chage -E -1 -I -1 -m 0 -M 99999 wntlab
 mark sudo
+# Prove the installer is not pre-provisioned in this guest.
+for name in install-docker.sh ssh-bootstrap.sh; do
+    [ ! -e "/usr/local/lib/wnt-docker-lab/$name" ]
+    [ ! -L "/usr/local/lib/wnt-docker-lab/$name" ]
+done
+[ "$(stat -c '%u:%a' /usr/local/lib/wnt-docker-lab/receive-bootstrap.py)" = 0:700 ]
+[ "$(stat -c '%u:%a' /usr/local/lib/wnt-docker-lab/delivery-manifest.json)" = 0:600 ]
 visudo -c >/dev/null
 runuser -u wntlab -- sudo -n -- /usr/bin/true
 if runuser -u wntlab -- sudo -n -- /usr/bin/id >/dev/null 2>&1; then
