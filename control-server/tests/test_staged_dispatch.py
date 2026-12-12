@@ -445,16 +445,39 @@ def test_http_upload_rejects_oversized_body_and_wrong_media_type(env, live_serve
     opener = request.build_opener(
         request.ProxyHandler({}), request.HTTPSHandler(context=tls))
     url = origin + f"/v1/agent/{env['server_id']}/receipts"
-    for body, media, code in (
-        (b"x" * 16385, "application/json", 413),
-        (b"{}", "text/plain", 415),
-        (b"{}", "application/json", 409),
+    # The dispatcher rejects oversized declarations and unsupported media
+    # before reading the body. Wait for that response after sending just
+    # the headers: sending a body concurrently with the intentional close
+    # races TLS shutdown and can produce BrokenPipeError on the client.
+    # This still requires the precise HTTP rejection, not a transport error.
+    from http.client import HTTPSConnection
+    from urllib.parse import urlsplit
+    target = urlsplit(url)
+    for size, media, code in (
+        (16385, "application/json", 413),
+        (2, "text/plain", 415),
     ):
-        req = request.Request(url, data=body, method="POST",
-                              headers={"Content-Type": media})
-        with pytest.raises(error.HTTPError) as caught:
-            opener.open(req, timeout=5)
-        assert caught.value.code == code
+        connection = HTTPSConnection(target.hostname, target.port,
+                                     context=tls, timeout=5)
+        try:
+            connection.putrequest("POST", target.path)
+            connection.putheader("Content-Type", media)
+            connection.putheader("Content-Length", str(size))
+            connection.endheaders()
+            with connection.getresponse() as response:
+                assert response.status == code
+                assert response.getheader("Content-Length") == "0"
+                assert response.read() == b""
+        finally:
+            connection.close()
+
+    # A correctly framed but invalid receipt still exercises the actual
+    # upload and must reach the receipt validator.
+    req = request.Request(url, data=b"{}", method="POST",
+                          headers={"Content-Type": "application/json"})
+    with pytest.raises(error.HTTPError) as caught:
+        opener.open(req, timeout=5)
+    assert caught.value.code == 409
 
 
 # Opt-in one-shot workflow exercises the complete existing localhost mTLS
