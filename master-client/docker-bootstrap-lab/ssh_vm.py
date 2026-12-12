@@ -39,7 +39,7 @@ def execute(port, password, fingerprint, *, confirmed=False):
         transport = paramiko.Transport(sock)
         transport.banner_timeout = 8
         transport.auth_timeout = 8
-        watchdog = threading.Timer(600, transport.close)
+        watchdog = threading.Timer(1200, transport.close)
         watchdog.daemon = True
         watchdog.start()
         transport.start_client(timeout=8)
@@ -48,13 +48,14 @@ def execute(port, password, fingerprint, *, confirmed=False):
         transport.auth_password(USER, password, fallback=False)
         if not transport.is_authenticated():
             raise ApiError("SSH authentication rejected")
+        transport.set_keepalive(15)
         channel = transport.open_session(timeout=8)
         channel.settimeout(8)
         channel.exec_command(COMMAND)
         channel.shutdown_write()
         output = bytearray()
         discarded = 0
-        deadline = time.monotonic() + 580
+        deadline = time.monotonic() + 1160
         while True:
             if channel.recv_ready():
                 output.extend(channel.recv(1024))
@@ -172,7 +173,7 @@ def main():
         "-netdev", f"user,id=guestnet,hostfwd=tcp:{HOST}:{port}-:22",
         "-device", "virtio-net-pci,netdev=guestnet"], stdin=subprocess.DEVNULL)
     try:
-        deadline = time.monotonic() + 600
+        deadline = time.monotonic() + 900
         ready = ("WNT_SSH_READY:" + nonce).encode("ascii")
         log = folder / "bootstrap.log"
         while time.monotonic() < deadline:
@@ -221,7 +222,7 @@ def main():
         # private key. The parent CI deletes the whole folder.
         log = folder / "bootstrap.log"
         allowed = {b"WNT_SSH_STAGE:" + x for x in
-                   (b"entry", b"account", b"sudo", b"sshd", b"restart", b"ready",
+                   (b"entry", b"account", b"sudo", b"sshd", b"restart", b"package-idle", b"ready",
                     b"bootstrap", b"container-test")}
         if log.is_file():
             with log.open("rb") as stream:
@@ -229,7 +230,10 @@ def main():
                 lines = stream.read(1048576).splitlines()
             stages = [line.decode("ascii") for line in lines if line in allowed]
             failures = [line.decode("ascii") for line in lines if re.fullmatch(
-                rb"WNT_SSH_FAIL:(entry|account|sudo|sshd|restart|ready):[0-9]{1,3}", line)]
+                rb"WNT_SSH_FAIL:(entry|account|sudo|sshd|restart|package-idle|ready|bootstrap-lock|bootstrap|verify-daemon|container-test|receipt):[0-9]{1,3}", line)]
+            docker_stages = [line.decode("ascii") for line in lines if re.fullmatch(
+                rb"WNT_DOCKER_STAGE:(bootstrap-guard-passed|apt-update|apt-install|service-start|daemon-verify)", line)]
+            print("Guest Docker stages:", ", ".join(docker_stages), flush=True)
             print("Guest SSH stages:", ", ".join(stages), flush=True)
             print("Guest SSH failures:", ", ".join(failures), flush=True)
             events = [line.decode("ascii") for line in lines if re.fullmatch(
