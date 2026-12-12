@@ -1,5 +1,6 @@
 """Disposable CI only. No public SSH destinations or general remote executor."""
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -20,16 +21,26 @@ from wnt_master.ssh_preflight import _fingerprint, probe
 
 HOST = "127.0.0.1"
 USER = "wntlab"
-REMOTE = "/usr/local/lib/wnt-docker-lab/ssh-bootstrap.sh"
+REMOTE = "/usr/local/lib/wnt-docker-lab/receive-bootstrap.py"
+NAMES = ("install-docker.sh", "ssh-bootstrap.sh")
+SOURCE = Path(__file__).resolve().parent
 COMMAND = "sudo -n -- " + REMOTE
 MAX_OUTPUT = 4096
 
 
-def execute(port, password, fingerprint, *, confirmed=False):
+def bundle(*, tampered=False):
+    files = {name: (SOURCE / name).read_bytes() for name in NAMES}
+    if tampered:
+        files[NAMES[0]] += b"\n# altered test fixture\n"
+    return json.dumps({name: base64.b64encode(data).decode("ascii")
+                       for name, data in files.items()}, separators=(",", ":")).encode("ascii")
+
+
+def execute(port, password, fingerprint, *, confirmed=False, tampered=False):
     if (os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_OS") != "Linux"
             or os.environ.get("WNT_SSH_BOOTSTRAP_LAB") != "1"
-            or confirmed is not True or type(port) is not int or not 1 <= port <= 65535
+            or confirmed is not True or type(tampered) is not bool or type(port) is not int or not 1 <= port <= 65535
             or not isinstance(password, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", password)
             or not isinstance(fingerprint, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint)):
         raise ApiError("Explicit disposable SSH laboratory approval required")
@@ -52,6 +63,7 @@ def execute(port, password, fingerprint, *, confirmed=False):
         channel = transport.open_session(timeout=8)
         channel.settimeout(8)
         channel.exec_command(COMMAND)
+        channel.sendall(bundle(tampered=tampered))
         channel.shutdown_write()
         output = bytearray()
         discarded = 0
@@ -64,10 +76,15 @@ def execute(port, password, fingerprint, *, confirmed=False):
             if len(output) + discarded > MAX_OUTPUT:
                 raise ApiError("SSH bootstrap response exceeded limit")
             if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
-                if channel.recv_exit_status() != 0:
+                status = channel.recv_exit_status()
+                if tampered:
+                    if status == 2 and bytes(output) == b"WNT_DELIVERY_REJECTED\n":
+                        return None
+                    raise ApiError("Altered installer was not explicitly rejected")
+                if status != 0:
                     raise ApiError("SSH bootstrap command failed")
                 match = re.fullmatch(
-                    rb"WNT_SSH_BOOTSTRAP=1\nversion=([a-zA-Z0-9.+:~_-]{1,128})\npid=([0-9]{1,10})\ncontainer=ok\n",
+                    rb"WNT_DELIVERY_VERIFIED\nWNT_SSH_BOOTSTRAP=1\nversion=([a-zA-Z0-9.+:~_-]{1,128})\npid=([0-9]{1,10})\ncontainer=ok\n",
                     bytes(output))
                 if not match or int(match[2]) <= 1:
                     raise ApiError("Invalid SSH bootstrap receipt")
@@ -128,9 +145,12 @@ def seed(folder, nonce, password):
                         "AllowAgentForwarding no\nX11Forwarding no\n"
                         "KbdInteractiveAuthentication no\nMaxSessions 2\n"
                         "LogLevel VERBOSE\n"},
+            {"path": "/usr/local/lib/wnt-docker-lab/delivery-manifest.json",
+             "permissions": "0600", "content": json.dumps({name: hashlib.sha256(
+                 (source / name).read_bytes()).hexdigest() for name in NAMES})},
             *[{"path": "/usr/local/lib/wnt-docker-lab/" + name, "permissions": "0700",
                "content": (source / name).read_text()}
-              for name in ("install-docker.sh", "ssh-bootstrap.sh", "verify-ssh-ready.sh",
+              for name in ("receive-bootstrap.py", "verify-ssh-ready.sh",
                             "ssh-journal-categories.sh")],
         ],
         "runcmd": [["/bin/sh", "/usr/local/lib/wnt-docker-lab/verify-ssh-ready.sh", nonce]],
@@ -200,6 +220,11 @@ def main():
         before = probe(HOST, port, USER, password, fingerprint, confirmed=True)
         if not before.ready_for_review or before.docker_present:
             raise RuntimeError("Guest is not a clean supported VPS")
+        execute(port, password, fingerprint, confirmed=True, tampered=True)
+        rejected = probe(HOST, port, USER, password, fingerprint, confirmed=True)
+        if rejected != before:
+            raise RuntimeError("Rejected bundle changed preflight state")
+        print("Altered installer rejected; Docker still absent.", flush=True)
         first = execute(port, password, fingerprint, confirmed=True)
         after = probe(HOST, port, USER, password, fingerprint, confirmed=True)
         if not after.ready_for_review or not after.docker_present:
@@ -207,7 +232,7 @@ def main():
         second = execute(port, password, fingerprint, confirmed=True)
         if first != second:
             raise RuntimeError("SSH rerun changed package version or daemon PID")
-        print("Verified actual Master preflight, pinned SSH bootstrap, container execution and idempotent rerun.", flush=True)
+        print("Verified actual Master preflight, digest-checked SSH installer delivery, container execution and idempotent rerun.", flush=True)
     finally:
         if vm.poll() is None:
             time.sleep(2)  # flush allowlisted guest journal categories
