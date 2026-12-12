@@ -1,7 +1,9 @@
+import ast
 import base64
 import hashlib
 import importlib.util
 import json
+import shlex
 from pathlib import Path
 import unittest
 
@@ -9,6 +11,9 @@ SOURCE = Path(__file__).resolve().parents[1] / "docker-bootstrap-lab"
 spec = importlib.util.spec_from_file_location("receiver", SOURCE / "receive-bootstrap.py")
 receiver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receiver)
+client_spec = importlib.util.spec_from_file_location('ssh_vm_lab', SOURCE / 'ssh_vm.py')
+client = importlib.util.module_from_spec(client_spec)
+client_spec.loader.exec_module(client)
 
 
 class DeliveryTests(unittest.TestCase):
@@ -21,6 +26,23 @@ class DeliveryTests(unittest.TestCase):
 
     def encode(self, data):
         return json.dumps(data).encode("ascii")
+
+    def test_administrator_command_contains_fixed_receiver_and_reviewed_digests(self):
+        parts = shlex.split(client.command_for("admin"))
+        self.assertEqual(parts[:6], ["sudo", "-n", "--", "/usr/bin/python3", "-I", "-c"])
+        self.assertEqual(len(parts), 7)
+        source = parts[6]
+        compile(source, "<reviewed receiver>", "exec")
+        calls = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Name) and node.func.id == "main"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].args, [])
+        self.assertEqual(len(calls[0].keywords), 1)
+        self.assertEqual(calls[0].keywords[0].arg, "embedded_manifest")
+        self.assertEqual(ast.literal_eval(calls[0].keywords[0].value), self.manifest)
+        self.assertEqual(client.command_for("seeded"), client.COMMAND)
+        with self.assertRaises(ValueError):
+            client.command_for("unknown")
 
     def test_exact_bundle(self):
         self.assertEqual(receiver.validated(self.encode(self.envelope), self.manifest), self.files)
