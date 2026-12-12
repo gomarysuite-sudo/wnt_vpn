@@ -114,11 +114,12 @@ def seed(folder, nonce, password):
         "users": [{"name": USER, "lock_passwd": False, "hashed_passwd": password_hash,
                    "shell": "/bin/sh",
                    "sudo": ['ALL=(root) NOPASSWD: /usr/bin/true "", ' + REMOTE + ' ""']}],
-        "chpasswd": {"expire": False},
         "package_update": False, "package_upgrade": False,
         "write_files": [
             {"path": "/etc/wnt-docker-bootstrap-lab", "permissions": "0600",
              "content": "disposable-cloud-vm-v1\n"},
+            {"path": "/run/wnt-lab-password.hash", "permissions": "0600",
+             "content": USER + ":" + password_hash + "\n"},
             {"path": "/etc/ssh/sshd_config.d/00-wnt-lab.conf", "permissions": "0600",
              "content": "PasswordAuthentication yes\nAuthenticationMethods password\n"
                         "PermitRootLogin no\nPermitEmptyPasswords no\n"
@@ -169,7 +170,7 @@ def main():
         "-netdev", f"user,id=guestnet,hostfwd=tcp:{HOST}:{port}-:22",
         "-device", "virtio-net-pci,netdev=guestnet"], stdin=subprocess.DEVNULL)
     try:
-        deadline = time.monotonic() + 360
+        deadline = time.monotonic() + 600
         ready = ("WNT_SSH_READY:" + nonce).encode("ascii")
         log = folder / "bootstrap.log"
         while time.monotonic() < deadline:
@@ -213,10 +214,32 @@ def main():
         # cloud-init logs: seed contains a disposable password hash and host
         # private key. The parent CI deletes the whole folder.
         log = folder / "bootstrap.log"
+        allowed = {b"WNT_SSH_STAGE:" + x for x in
+                   (b"entry", b"account", b"sudo", b"sshd", b"restart", b"ready",
+                    b"bootstrap", b"container-test")}
         if log.is_file():
-            stages = re.findall(rb"(?m)^WNT_SSH_STAGE:(bootstrap|container-test)\\r?$",
-                                log.read_bytes()[-1048576:])
-            print("Guest SSH stages:", ", ".join(x.decode("ascii") for x in stages), flush=True)
+            with log.open("rb") as stream:
+                stream.seek(max(0, log.stat().st_size - 1048576))
+                lines = stream.read(1048576).splitlines()
+            stages = [line.decode("ascii") for line in lines if line in allowed]
+            failures = [line.decode("ascii") for line in lines if re.fullmatch(
+                rb"WNT_SSH_FAIL:(entry|account|sudo|sshd|restart|ready):[0-9]{1,3}", line)]
+            print("Guest SSH stages:", ", ".join(stages), flush=True)
+            print("Guest SSH failures:", ", ".join(failures), flush=True)
+        # Report only fixed categories from boot logs, never lines from
+        # cloud-init (which can include seed material).
+        console = folder / "serial.log"
+        if console.is_file():
+            with console.open("rb") as stream:
+                stream.seek(max(0, console.stat().st_size - 1048576))
+                tail = stream.read(1048576)
+            for label, marker in (("cloud-final", b"cloud-final.service"),
+                                  ("cloud-init-finished", b"Cloud-init v."),
+                                  ("runcmd-error", b"Failed to run module scripts_user"),
+                                  ("emergency", b"emergency mode")):
+                if marker in tail:
+                    print("Guest boot marker:", label, flush=True)
+
 
 
 if __name__ == "__main__":
