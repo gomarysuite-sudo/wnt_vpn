@@ -25,6 +25,11 @@ if command -v docker >/dev/null 2>&1; then printf 'docker=yes\n'; else printf 'd
 if command -v apt-get >/dev/null 2>&1; then printf 'apt=yes\n'; else printf 'apt=no\n'; fi
 """
 MAX_OUTPUT = 8192
+# SSH setup may be slow on emulated or heavily loaded hosts. The
+# watchdog still imposes one hard bound; no automatic reconnect/auth retry.
+SESSION_TIMEOUT = 25
+PREFLIGHT_WATCHDOG = 55
+INVENTORY_WATCHDOG = 80
 SUPPORTED = {("ubuntu", "24.04"), ("ubuntu", "22.04"), ("debian", "12"), ("debian", "13")}
 
 
@@ -112,7 +117,7 @@ def probe(host, port, username, password, expected_fingerprint, *, confirmed=Fal
         transport = paramiko.Transport(sock)
         transport.banner_timeout = 8
         transport.auth_timeout = 8
-        watchdog = threading.Timer(45 if inventory else 25, transport.close)
+        watchdog = threading.Timer(INVENTORY_WATCHDOG if inventory else PREFLIGHT_WATCHDOG, transport.close)
         watchdog.daemon = True
         watchdog.start()
         phase = "host identity"
@@ -124,7 +129,7 @@ def probe(host, port, username, password, expected_fingerprint, *, confirmed=Fal
         if not transport.is_authenticated():
             raise ApiError("SSH authentication rejected")
         phase = "session"
-        channel = transport.open_session(timeout=8)
+        channel = transport.open_session(timeout=SESSION_TIMEOUT)
         channel.settimeout(8)
         phase = "preflight command"
         channel.exec_command(command)
