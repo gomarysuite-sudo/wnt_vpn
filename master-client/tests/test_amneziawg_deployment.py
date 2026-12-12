@@ -60,6 +60,20 @@ class BinaryDeliveryTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as folder, self.assertRaises(RuntimeError):
                 self.receive(Path(folder), self.payload, manifest)
 
+    def test_build_failure_diagnostic_is_fixed_and_sanitized(self):
+        for diagnostic, category in (
+            ("COPY --chmod requires BuildKit; private detail", "builder-feature"),
+            ("no space left on device; private detail", "storage"),
+            ("private detail", "other"),
+        ):
+            with self.subTest(category=category), patch.object(
+                    lab.subprocess, "run", return_value=SimpleNamespace(
+                        returncode=1, stdout="", stderr=diagnostic)), patch.object(
+                    lab, "stage") as stage:
+                with self.assertRaisesRegex(RuntimeError, "^Fixed guest command failed$"):
+                    lab.docker("build", ".")
+                stage.assert_called_once_with("image-error-" + category)
+
     def test_awg_port_not_wireguard_port(self):
         self.assertTrue(lab.occupied_udp({"1111/udp": [{"HostIp": "::", "HostPort": "51821"}]}))
         self.assertFalse(lab.occupied_udp({"51820/udp": [{"HostIp": "", "HostPort": "51820"}]}))
