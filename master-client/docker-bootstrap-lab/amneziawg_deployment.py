@@ -31,6 +31,21 @@ def run(*args, data=None, timeout=30, expected=(0,)):
     result = subprocess.run(args, input=data, text=True, capture_output=True,
                             env=ENV, timeout=timeout, check=False)
     if result.returncode not in expected or len(result.stdout) > 262144:
+        # Only a fixed classification of image-build errors, never raw
+        # daemon output, configuration, commands or key-bearing data.
+        if args[:len(DOCKER)] == DOCKER and args[len(DOCKER):len(DOCKER)+1] == ("build",):
+            diagnostic = (result.stdout + result.stderr).lower()
+            reason = "other"
+            for category, markers in (
+                    ("builder-feature", ("buildkit", "unknown flag", "unknown instruction")),
+                    ("package", ("unable to locate package", "failed to fetch", "apt-get")),
+                    ("storage", ("no space left", "disk quota exceeded")),
+                    ("network", ("i/o timeout", "temporary failure resolving", "connection refused")),
+                    ("permission", ("permission denied", "operation not permitted"))):
+                if any(marker in diagnostic for marker in markers):
+                    reason = category
+                    break
+            stage("image-error-" + reason)
         raise RuntimeError("Fixed guest command failed")
     return result.stdout.strip()
 
