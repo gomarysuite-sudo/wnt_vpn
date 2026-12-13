@@ -236,7 +236,9 @@ def deploy(*, alongside=None):
         inside("wg", "setconf", "labwg0", "/dev/stdin", data=(
             "[Interface]\nPrivateKey = "+server_key+"\nListenPort = 51820\n"
             "[Peer]\nPublicKey = "+client_pub+"\nAllowedIPs = 198.51.100.2/32\n"))
-        inside("ip", "addr", "add", "198.51.100.1/30", "dev", "labwg0")
+        inside("ip", "addr", "add", "198.51.100.1/32", "dev", "labwg0")
+        inside("ip", "route", "add", "198.51.100.2/32", "dev", "labwg0")
+        inside("ip", "route", "add", "198.51.100.3/32", "dev", "labwg0")
         inside("ip", "link", "set", "labwg0", "up")
         run("/usr/sbin/ip", "link", "add", iface, "type", "wireguard")
         iface_created = True
@@ -292,6 +294,7 @@ def deploy(*, alongside=None):
                 stream.write(config + "\n")
                 stream.flush()
                 os.fsync(stream.fileno())
+            stage("restart-stop")
             docker("stop", server)
             if inspect("container", server)["State"]["Running"]:
                 raise RuntimeError("WireGuard container did not stop")
@@ -305,18 +308,23 @@ def deploy(*, alongside=None):
             if inside("ip", "route", "show", "default") or inside("ip", "-6", "route", "show", "default"):
                 raise RuntimeError("Unexpected restarted default route")
             inside("ip", "link", "add", "labwg0", "type", "wireguard")
+            stage("restart-restore")
             inside("wg", "setconf", "labwg0", "/dev/stdin", data=saved.read_text(encoding="ascii"))
-            inside("ip", "addr", "add", "198.51.100.1/30", "dev", "labwg0")
+            inside("ip", "addr", "add", "198.51.100.1/32", "dev", "labwg0")
+            inside("ip", "route", "add", "198.51.100.2/32", "dev", "labwg0")
+            inside("ip", "route", "add", "198.51.100.3/32", "dev", "labwg0")
             inside("ip", "link", "set", "labwg0", "up")
             if (inside("wg", "show", "labwg0", "public-key") != server_pub
                     or inside("wg", "show", "labwg0", "peers") != survivor_pub):
                 raise RuntimeError("Unexpected restored WireGuard identity")
+            stage("restart-revoked")
             # Clear stale client session by removing/re-adding the peer.
             run("/usr/bin/wg", "set", iface, "peer", server_pub, "remove")
             run("/usr/bin/wg", "set", iface, "peer", server_pub,
                 "allowed-ips", "198.51.100.1/32", "endpoint", "127.0.0.1:51820")
             run("/usr/bin/ping", "-I", iface, "-n", "-c", "1", "-W", "2",
                 "198.51.100.1", expected=(1,))
+            stage("restart-survivor")
             # Reuse the disposable client interface with the surviving key.
             run("/usr/bin/wg", "setconf", iface, "/dev/stdin", data=(
                 "[Interface]\nPrivateKey = "+survivor_key+"\n[Peer]\nPublicKey = "+server_pub+
