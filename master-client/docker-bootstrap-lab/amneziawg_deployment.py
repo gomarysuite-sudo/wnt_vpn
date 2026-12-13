@@ -374,6 +374,74 @@ def deploy(payload, *, alongside=None):
             raise RuntimeError("Peer removal failed")
         run("/usr/bin/ping", "-I", iface, "-n", "-c", "1", "-W", "2",
             "198.51.100.5", expected=(1,))
+        # Rotate only the client key, preserving the proven lab topology.
+        replacement_key = run(tool, "genkey")
+        replacement_pub = run(tool, "pubkey", data=replacement_key+"\n")
+        if replacement_pub in (client_pub, server_pub):
+            raise RuntimeError("Duplicate replacement key")
+        inside("awg", "set", "labawg0", "peer", replacement_pub,
+               "allowed-ips", "198.51.100.6/32")
+        if inside("awg", "show", "labawg0", "peers") != replacement_pub:
+            raise RuntimeError("Replacement peer admission failed")
+        stage("restart-export")
+        with tempfile.TemporaryDirectory(prefix="wnt-awg-restart-") as directory:
+            saved = Path(directory, "labawg0.conf")
+            config = inside("awg", "showconf", "labawg0")
+            if client_pub in config or replacement_pub not in config:
+                raise RuntimeError("Unexpected post-revocation config")
+            fd = os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as stream:
+                stream.write(config + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            stage("restart-stop")
+            docker("stop", server)
+            if inspect("container", server)["State"]["Running"]:
+                raise RuntimeError("AWG container did not stop")
+            docker("start", server)
+            restarted = inspect("container", server)
+            if (not restarted["State"]["Running"] or restarted["Image"] != image_id
+                    or restarted["NetworkSettings"]["Ports"] !=
+                    {"51821/udp": [{"HostIp": "127.0.0.1", "HostPort": "51821"}]}):
+                raise RuntimeError("Unexpected restarted AWG container")
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if client.poll() is not None or not inspect("container", server)["State"]["Running"]:
+                    raise RuntimeError("AWG engine exited during restart")
+                if "labawg0" in inside("awg", "show", "interfaces").split():
+                    break
+                time.sleep(0.2)
+            else:
+                raise RuntimeError("AWG restart readiness timeout")
+            inside("ip", "route", "del", "default")
+            if inside("ip", "route", "show", "default") or inside("ip", "-6", "route", "show", "default"):
+                raise RuntimeError("Unexpected restarted default route")
+            stage("restart-restore")
+            inside("awg", "setconf", "labawg0", "/dev/stdin", data=saved.read_text(encoding="ascii"))
+            inside("ip", "addr", "add", "198.51.100.5/30", "dev", "labawg0")
+            inside("ip", "link", "set", "labawg0", "up")
+            if (inside("awg", "show", "labawg0", "public-key") != server_pub
+                    or inside("awg", "show", "labawg0", "peers") != replacement_pub):
+                raise RuntimeError("Unexpected restored AWG identity")
+            observed = inside("awg", "showconf", "labawg0")
+            for key, value in PARAMS.items():
+                if not re.search(r"^" + key + r"\s*=\s*" + value + r"$", observed, re.M):
+                    raise RuntimeError("Missing restored AWG test parameter")
+            stage("restart-revoked")
+            run(tool, "set", iface, "peer", server_pub, "remove")
+            run(tool, "set", iface, "peer", server_pub,
+                "allowed-ips", "198.51.100.5/32", "endpoint", "127.0.0.1:51821")
+            run("/usr/bin/ping", "-I", iface, "-n", "-c", "1", "-W", "2",
+                "198.51.100.5", expected=(1,))
+            stage("restart-survivor")
+            run(tool, "setconf", iface, "/dev/stdin", data=(
+                "[Interface]\nPrivateKey = "+replacement_key+"\n"+params+
+                "[Peer]\nPublicKey = "+server_pub+
+                "\nAllowedIPs = 198.51.100.5/32\nEndpoint = 127.0.0.1:51821\n"))
+            run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.5")
+            inside("ping", "-I", "labawg0", "-n", "-c", "3", "-W", "3", "198.51.100.6")
+            if inside("awg", "show", "labawg0", "peers") != replacement_pub:
+                raise RuntimeError("Revoked AWG peer reappeared")
         run("/usr/bin/ping", "-n", "-c", "1", "-W", "2", "192.0.2.18")
         if (not inspect("container", server)["State"]["Running"]
                 or inspect("container", sentinel) != sentinel_before):
