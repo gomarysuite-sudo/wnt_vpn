@@ -404,6 +404,35 @@ def main():
             boot_before = guest_boot_command("/usr/bin/cat /proc/sys/kernel/random/boot_id")
             if not re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot_before):
                 raise RuntimeError("Invalid initial boot identity")
+            # A bounded, isolated persistence canary. No published ports,
+            # no VPN keys, no host mounts, no capabilities, no public network.
+            # The fixed image was already used by the bootstrap smoke test,
+            # but explicitly pull it before creating the durable container.
+            guest_boot_command("sudo -n -- /usr/bin/docker pull -q docker.io/library/alpine:3.22 >/dev/null")
+            canary = guest_boot_command(
+                "sudo -n -- /usr/bin/docker create --name wnt-reboot-canary "
+                "--label wnt.vm.reboot=canary --restart unless-stopped --network none "
+                "--cap-drop ALL --security-opt no-new-privileges --read-only "
+                "--memory 32m --pids-limit 16 --log-driver none "
+                "docker.io/library/alpine:3.22 /bin/sleep infinity")
+            if not re.fullmatch(rb"[0-9a-f]{64}", canary):
+                raise RuntimeError("Invalid reboot canary identity")
+            guest_boot_command("sudo -n -- /usr/bin/docker start wnt-reboot-canary")
+            def canary_state():
+                return guest_boot_command(
+                    "sudo -n -- /usr/bin/docker inspect --type container "
+                    "--format '{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' "
+                    "wnt-reboot-canary")
+            if canary_state() != canary + b" true unless-stopped":
+                raise RuntimeError("Unexpected initial reboot canary state")
+            # Store a non-secret fixture in the VM filesystem and verify its
+            # digest after boot. This is not yet a VPN configuration store.
+            fixture = guest_boot_command(
+                "sudo -n -- /bin/sh -c 'umask 077; mkdir /var/lib/wnt-reboot-canary "
+                "&& printf wnt-reboot-fixture-v1 > /var/lib/wnt-reboot-canary/config "
+                "&& sha256sum /var/lib/wnt-reboot-canary/config'")
+            if not re.fullmatch(rb"[0-9a-f]{64}  /var/lib/wnt-reboot-canary/config", fixture):
+                raise RuntimeError("Invalid persistence fixture digest")
             # Schedule a clean poweroff. QEMU exits, then we boot the exact
             # same writable disk again; never rebuild or reseed the guest.
             guest_boot_command("sudo -n -- /usr/bin/systemd-run --quiet --on-active=3s /usr/bin/systemctl poweroff")
@@ -449,6 +478,23 @@ def main():
             else:
                 raise RuntimeError("Docker automatic startup readiness timeout")
             print("Verified Docker automatic startup after power cycle.", flush=True)
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                state = canary_state()
+                if state == canary + b" true unless-stopped":
+                    break
+                if state != canary + b" false unless-stopped":
+                    raise RuntimeError("Reboot canary identity or policy changed")
+                time.sleep(3)
+            else:
+                raise RuntimeError("Container automatic restart timeout")
+            if guest_boot_command(
+                    "sudo -n -- /usr/bin/sha256sum /var/lib/wnt-reboot-canary/config") != fixture:
+                raise RuntimeError("Persistence fixture changed across reboot")
+            guest_boot_command("sudo -n -- /usr/bin/docker rm -f wnt-reboot-canary")
+            guest_boot_command("sudo -n -- /bin/rm /var/lib/wnt-reboot-canary/config")
+            guest_boot_command("sudo -n -- /bin/rmdir /var/lib/wnt-reboot-canary")
+            print("Verified same isolated container autostart and unchanged disk fixture.", flush=True)
             after_reboot = probe(HOST, port, USER, password, fingerprint, confirmed=True)
             if not after_reboot.ready_for_review or not after_reboot.docker_present:
                 raise RuntimeError("Post-reboot Master preflight failed")
