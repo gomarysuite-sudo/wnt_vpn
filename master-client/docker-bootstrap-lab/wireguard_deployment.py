@@ -172,11 +172,11 @@ def deploy(*, alongside=None):
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
             raise RuntimeError("Unexpected image identity")
 
-        def create(name, *args):
+        def create(name, *args, command=()):
             cid = docker("create", "--name", name, "--label", label,
                          "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                          "--read-only", "--pids-limit", "64", "--memory", "256m",
-                         "--log-driver", "none", *args, image_id)
+                         "--log-driver", "none", *args, image_id, *command)
             if not ID.fullmatch(cid):
                 raise RuntimeError("Unexpected container ID")
             created.append(cid)
@@ -295,27 +295,60 @@ def deploy(*, alongside=None):
                 stream.write(config + "\n")
                 stream.flush()
                 os.fsync(stream.fileno())
+            # Replace the manually configured lab container with an
+            # independently started instance of the same reviewed image.
+            # Only the post-revocation config is mounted; the original key
+            # is never written to the persistent server config.
+            startup = (
+                "set -eu; "
+                "ip route del default; "
+                "test -z \"$(ip route show default)\"; "
+                "test -z \"$(ip -6 route show default)\"; "
+                "ip link add labwg0 type wireguard; "
+                "wg setconf labwg0 /wnt/labwg0.conf; "
+                "ip addr add 198.51.100.1/30 dev labwg0; "
+                "ip link set labwg0 up; "
+                "exec /usr/bin/sleep infinity")
             stage("restart-stop")
-            docker("stop", server)
-            if inspect("container", server)["State"]["Running"]:
-                raise RuntimeError("WireGuard container did not stop")
+            remove(server)
+            server = create(network + "-durable", "--network", network,
+                            "--ip", "192.0.2.2",
+                            "--publish", "127.0.0.1:51820:51820/udp",
+                            "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW",
+                            "--restart", "unless-stopped",
+                            "--mount", f"type=bind,src={saved},dst=/wnt/labwg0.conf,readonly",
+                            "--entrypoint", "/bin/sh", command=("-c", startup))
+            row = inspect("container", server)
+            mounts = row["Mounts"]
+            if (row["HostConfig"]["RestartPolicy"]["Name"] != "unless-stopped"
+                    or len(mounts) != 1 or mounts[0]["RW"]
+                    or mounts[0]["Source"] != str(saved)
+                    or mounts[0]["Destination"] != "/wnt/labwg0.conf"):
+                raise RuntimeError("Unexpected durable container policy")
             docker("start", server)
-            restarted = inspect("container", server)
-            if (not restarted["State"]["Running"] or restarted["Image"] != image_id
-                    or restarted["NetworkSettings"]["Ports"] !=
-                    {"51820/udp": [{"HostIp": "127.0.0.1", "HostPort": "51820"}]}):
-                raise RuntimeError("Unexpected restarted WireGuard container")
-            inside("ip", "route", "del", "default")
-            if inside("ip", "route", "show", "default") or inside("ip", "-6", "route", "show", "default"):
-                raise RuntimeError("Unexpected restarted default route")
-            inside("ip", "link", "add", "labwg0", "type", "wireguard")
             stage("restart-restore")
-            inside("wg", "setconf", "labwg0", "/dev/stdin", data=saved.read_text(encoding="ascii"))
-            inside("ip", "addr", "add", "198.51.100.1/30", "dev", "labwg0")
-            inside("ip", "link", "set", "labwg0", "up")
-            if (inside("wg", "show", "labwg0", "public-key") != server_pub
-                    or inside("wg", "show", "labwg0", "peers") != survivor_pub):
-                raise RuntimeError("Unexpected restored WireGuard identity")
+            import time
+            def ready():
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    current = inspect("container", server)
+                    if (current["State"]["Running"] and
+                            inside("wg", "show", "interfaces") == "labwg0" and
+                            inside("ip", "-j", "addr", "show", "dev", "labwg0",
+                                   expected=(0, 1))):
+                        if (inside("wg", "show", "labwg0", "public-key") == server_pub
+                                and inside("wg", "show", "labwg0", "peers") == survivor_pub):
+                            return
+                    time.sleep(0.5)
+                raise RuntimeError("Durable WireGuard startup timeout")
+            ready()
+            # Restart the same container. Its entrypoint, not this harness,
+            # must reconstruct the tunnel using the mounted configuration.
+            docker("restart", server, timeout=60)
+            ready()
+            if (inside("ip", "route", "show", "default")
+                    or inside("ip", "-6", "route", "show", "default")):
+                raise RuntimeError("Unexpected durable default route")
             stage("restart-revoked")
             # Clear stale client session by removing/re-adding the peer.
             run("/usr/bin/wg", "set", iface, "peer", server_pub, "remove")
