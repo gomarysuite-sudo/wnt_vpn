@@ -329,13 +329,14 @@ def main():
     acceleration = ["-accel", "tcg,thread=multi", "-cpu", "max"]
     if os.access("/dev/kvm", os.R_OK | os.W_OK):
         acceleration = ["-accel", "kvm", "-cpu", "host"]
-    vm = subprocess.Popen(["qemu-system-x86_64", *acceleration, "-m", "4096", "-smp", "2",
+    vm_args = ["qemu-system-x86_64", *acceleration, "-m", "4096", "-smp", "2",
         "-display", "none", "-monitor", "none", "-serial", "file:"+str(folder/"serial.log"),
         "-serial", "file:"+str(folder/"bootstrap.log"), "-no-reboot",
         "-drive", f"file={disk},if=virtio,format=qcow2",
         "-drive", f"file={folder/'seed.img'},if=virtio,format=raw,readonly=on",
         "-netdev", f"user,id=guestnet,hostfwd=tcp:{HOST}:{port}-:22",
-        "-device", "virtio-net-pci,netdev=guestnet"], stdin=subprocess.DEVNULL)
+        "-device", "virtio-net-pci,netdev=guestnet"]
+    vm = subprocess.Popen(vm_args, stdin=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 900
         ready = ("WNT_SSH_READY:" + nonce).encode("ascii")
@@ -380,6 +381,79 @@ def main():
         if mode == "admin":
             execute(port, password, fingerprint, confirmed=True, mode=mode, operation="multi")
             print("Verified simultaneous WireGuard, AmneziaWG and Xray traffic, individual negative checks and reverse cleanup on newly provisioned VM.", flush=True)
+            # Fixed command against the disposable loopback VM only. The
+            # original host pin remains mandatory before sending a password.
+            def guest_boot_command(command, *, expected=(0,)):
+                with socket.create_connection((HOST, port), timeout=8) as sock:
+                    with paramiko.Transport(sock) as transport:
+                        transport.banner_timeout = 8
+                        transport.auth_timeout = 8
+                        transport.start_client(timeout=8)
+                        if not hmac.compare_digest(_fingerprint(transport.get_remote_server_key()), fingerprint):
+                            raise RuntimeError("Reboot guest host pin mismatch")
+                        transport.auth_password(USER, password, fallback=False)
+                        with transport.open_session(timeout=SESSION_TIMEOUT) as channel:
+                            channel.settimeout(SESSION_TIMEOUT)
+                            channel.exec_command(command)
+                            channel.shutdown_write()
+                            output = channel.makefile("rb").read(129)
+                            status = channel.recv_exit_status()
+                            if status not in expected or len(output) > 128:
+                                raise RuntimeError("Fixed guest reboot command failed")
+                            return output.strip()
+            boot_before = guest_boot_command("/usr/bin/cat /proc/sys/kernel/random/boot_id")
+            if not re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot_before):
+                raise RuntimeError("Invalid initial boot identity")
+            # Schedule a clean poweroff. QEMU exits, then we boot the exact
+            # same writable disk again; never rebuild or reseed the guest.
+            guest_boot_command("sudo -n -- /usr/bin/systemd-run --quiet --on-active=3s /usr/bin/systemctl poweroff")
+            vm.wait(timeout=180)
+            if vm.returncode != 0:
+                raise RuntimeError("Guest did not power off cleanly")
+            vm = subprocess.Popen(vm_args, stdin=subprocess.DEVNULL)
+            deadline = time.monotonic() + 900
+            while time.monotonic() < deadline:
+                if vm.poll() is not None:
+                    raise RuntimeError("Guest stopped during second boot")
+                try:
+                    # Only test TCP readiness here; no credential retry.
+                    with socket.create_connection((HOST, port), timeout=2) as sock:
+                        sock.settimeout(2)
+                        if sock.recv(256).startswith(b"SSH-"):
+                            break
+                except OSError:
+                    pass
+                time.sleep(2)
+            else:
+                raise RuntimeError("Second boot SSH readiness timeout")
+            boot_after = guest_boot_command("/usr/bin/cat /proc/sys/kernel/random/boot_id")
+            if (not re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot_after)
+                    or boot_after == boot_before):
+                raise RuntimeError("New kernel boot identity not verified")
+            print("Verified new kernel boot identity and unchanged SSH host pin.", flush=True)
+            # SSH can become ready before Docker completes its boot job.
+            # Poll read-only systemd state with a bounded deadline. Do not
+            # start the service or run the installer to make this test pass.
+            if guest_boot_command("sudo -n -- /usr/bin/systemctl is-enabled docker.service") != b"enabled":
+                raise RuntimeError("Docker not enabled after reboot")
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                state = guest_boot_command(
+                    "sudo -n -- /usr/bin/systemctl is-active docker.service",
+                    expected=(0, 3))
+                if state == b"active":
+                    break
+                if state not in (b"activating", b"inactive", b"reloading"):
+                    raise RuntimeError("Docker entered unexpected boot state")
+                time.sleep(5)
+            else:
+                raise RuntimeError("Docker automatic startup readiness timeout")
+            print("Verified Docker automatic startup after power cycle.", flush=True)
+            after_reboot = probe(HOST, port, USER, password, fingerprint, confirmed=True)
+            if not after_reboot.ready_for_review or not after_reboot.docker_present:
+                raise RuntimeError("Post-reboot Master preflight failed")
+            print("Verified new kernel boot, unchanged SSH host pin and Docker service without reinstall.", flush=True)
+
     finally:
         if vm.poll() is None:
             time.sleep(2)  # flush allowlisted guest journal categories
