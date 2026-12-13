@@ -394,35 +394,65 @@ def deploy(payload, *, alongside=None):
                 stream.write(config + "\n")
                 stream.flush()
                 os.fsync(stream.fileno())
+            # Keep the engine supervised by PID 1; an engine failure must
+            # terminate the container rather than leave a fake healthy shell.
+            startup = (
+                "set -eu; "
+                "ip route del default; "
+                "test -z \"$(ip route show default)\"; "
+                "test -z \"$(ip -6 route show default)\"; "
+                "amneziawg-go -f labawg0 & engine=$!; "
+                "trap 'kill \"$engine\" 2>/dev/null || :; wait \"$engine\" || :' EXIT; "
+                "trap 'exit 143' TERM INT; "
+                "i=0; until test \"$(awg show interfaces)\" = labawg0; do "
+                "kill -0 \"$engine\"; i=$((i+1)); test \"$i\" -lt 100; sleep 0.2; done; "
+                "awg setconf labawg0 /wnt/labawg0.conf; "
+                "ip addr add 198.51.100.5/30 dev labawg0; "
+                "ip link set labawg0 up; "
+                "wait \"$engine\"")
             stage("restart-stop")
-            docker("stop", server)
-            if inspect("container", server)["State"]["Running"]:
-                raise RuntimeError("AWG container did not stop")
+            remove(server)
+            server = create(network + "-durable", "--network", network,
+                            "--ip", "192.0.2.18",
+                            "--publish", "127.0.0.1:51821:51821/udp",
+                            "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW",
+                            "--device", "/dev/net/tun:/dev/net/tun:rw",
+                            "--tmpfs", "/run/amneziawg:rw,noexec,nosuid,nodev,size=1m,mode=0700",
+                            "--restart", "unless-stopped",
+                            "--mount", f"type=bind,src={saved},dst=/wnt/labawg0.conf,readonly",
+                            "--entrypoint", "/bin/sh", command=("-c", startup))
+            row = inspect("container", server)
+            mounts = [m for m in row["Mounts"] if m["Type"] == "bind"]
+            if (row["HostConfig"]["RestartPolicy"]["Name"] != "unless-stopped"
+                    or len(mounts) != 1 or mounts[0]["RW"]
+                    or mounts[0]["Source"] != str(saved)
+                    or mounts[0]["Destination"] != "/wnt/labawg0.conf"):
+                raise RuntimeError("Unexpected durable AWG container policy")
             docker("start", server)
-            restarted = inspect("container", server)
-            if (not restarted["State"]["Running"] or restarted["Image"] != image_id
-                    or restarted["NetworkSettings"]["Ports"] !=
-                    {"51821/udp": [{"HostIp": "127.0.0.1", "HostPort": "51821"}]}):
-                raise RuntimeError("Unexpected restarted AWG container")
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                if client.poll() is not None or not inspect("container", server)["State"]["Running"]:
-                    raise RuntimeError("AWG engine exited during restart")
-                if "labawg0" in inside("awg", "show", "interfaces").split():
-                    break
-                time.sleep(0.2)
-            else:
-                raise RuntimeError("AWG restart readiness timeout")
-            inside("ip", "route", "del", "default")
-            if inside("ip", "route", "show", "default") or inside("ip", "-6", "route", "show", "default"):
-                raise RuntimeError("Unexpected restarted default route")
             stage("restart-restore")
-            inside("awg", "setconf", "labawg0", "/dev/stdin", data=saved.read_text(encoding="ascii"))
-            inside("ip", "addr", "add", "198.51.100.5/30", "dev", "labawg0")
-            inside("ip", "link", "set", "labawg0", "up")
-            if (inside("awg", "show", "labawg0", "public-key") != server_pub
-                    or inside("awg", "show", "labawg0", "peers") != replacement_pub):
-                raise RuntimeError("Unexpected restored AWG identity")
+            def ready():
+                deadline = time.monotonic() + 40
+                while time.monotonic() < deadline:
+                    current = inspect("container", server)
+                    if client.poll() is not None:
+                        raise RuntimeError("AWG client exited")
+                    if current["State"]["Running"]:
+                        try:
+                            if (inside("awg", "show", "interfaces") == "labawg0"
+                                    and inside("awg", "show", "labawg0", "public-key") == server_pub
+                                    and inside("awg", "show", "labawg0", "peers") == replacement_pub
+                                    and "198.51.100.5/30" in inside("ip", "-o", "addr", "show", "dev", "labawg0")):
+                                return
+                        except RuntimeError:
+                            pass  # bounded readiness polling only
+                    time.sleep(0.5)
+                raise RuntimeError("Durable AWG startup timeout")
+            ready()
+            docker("restart", server, timeout=60)
+            ready()
+            if (inside("ip", "route", "show", "default")
+                    or inside("ip", "-6", "route", "show", "default")):
+                raise RuntimeError("Unexpected durable AWG default route")
             observed = inside("awg", "showconf", "labawg0")
             for key, value in PARAMS.items():
                 if not re.search(r"^" + key + r"\s*=\s*" + value + r"$", observed, re.M):
