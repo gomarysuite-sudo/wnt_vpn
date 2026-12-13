@@ -446,6 +446,42 @@ def deploy(folder, core, *, alongside=None):
                                     or child.poll() is not None or not alive()):
                                 raise RuntimeError("Concurrent Xray data path failed")
                         alongside(health)
+            # Exercise persistence of the same read-only server config across
+            # an explicit container stop/start, not a VM reboot.
+            docker("stop", cid)
+            if alive():
+                raise RuntimeError("Xray container did not stop")
+            docker("start", cid)
+            restarted = inspect("container", cid)
+            pid = restarted["State"]["Pid"]
+            if (not restarted["State"]["Running"] or type(pid) is not int or pid <= 1
+                    or restarted["Image"] != image
+                    or restarted["NetworkSettings"]["Ports"] != binding
+                    or restarted["Mounts"] != mounts
+                    or os.stat(f"/proc/{pid}/ns/net").st_ino == os.stat("/proc/self/ns/net").st_ino):
+                raise RuntimeError("Unexpected restarted Xray container")
+            prefix = ("/usr/bin/nsenter", "-t", str(pid), "-n", "--", "/usr/sbin/ip")
+            run(*prefix, "route", "del", "default")
+            if run(*prefix, "route", "show", "default") or run(*prefix, "-6", "route", "show", "default"):
+                raise RuntimeError("Unexpected restarted default route")
+            wait_listener(PUBLISH_PORT, alive)
+            for name in ("valid", "wrong-user", "wrong-peer"):
+                before = len(hits)
+                valid = name == "valid"
+                with process(core, folder / (name + ".json")) as child:
+                    wait_listener(SOCKS_PORT, lambda: child.poll() is None)
+                    try:
+                        response = request(nonce)
+                    except OSError:
+                        response = b""
+                    if valid:
+                        headers, sep, payload = response.partition(b"\r\n\r\n")
+                        if not sep or not headers.startswith(b"HTTP/1.0 200 ") or payload != body:
+                            raise RuntimeError("Restarted authenticated data exchange failed")
+                    elif body in response:
+                        raise RuntimeError("Restarted invalid identity reached sink")
+                    if len(hits) != before + int(valid) or child.poll() is not None or not alive():
+                        raise RuntimeError("Unexpected restarted data path")
             if inspect("container", sentinel) != sentinel_before:
                 raise RuntimeError("Unrelated container changed")
     finally:
