@@ -175,7 +175,7 @@ def main():
             deploy(Path(folder))
 
 
-def deploy(payload, *, alongside=None):
+def deploy(payload, *, alongside=None, durable_alongside=None):
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
     if not subnet_clear() or not port_free():
@@ -472,6 +472,13 @@ def deploy(payload, *, alongside=None):
             inside("ping", "-I", "labawg0", "-n", "-c", "3", "-W", "3", "198.51.100.6")
             if inside("awg", "show", "labawg0", "peers") != replacement_pub:
                 raise RuntimeError("Revoked AWG peer reappeared")
+            if durable_alongside is not None:
+                def durable_health():
+                    ready()
+                    run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.5")
+                    inside("ping", "-I", "labawg0", "-n", "-c", "3", "-W", "3", "198.51.100.6")
+                durable_alongside(durable_health)
+                durable_health()
         run("/usr/bin/ping", "-n", "-c", "1", "-W", "2", "192.0.2.18")
         if (not inspect("container", server)["State"]["Running"]
                 or inspect("container", sentinel) != sentinel_before):
