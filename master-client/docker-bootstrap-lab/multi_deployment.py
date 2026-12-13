@@ -97,6 +97,28 @@ def exercise(modules, folder):
     wg["deploy"](alongside=with_wg)
     stage("wg-cleaned")
 
+def exercise_durable(modules, folder):
+    """Keep all three restored server instances alive during traffic checks."""
+    wg, awg, xray = (modules[name] for name in ("wg", "awg", "xray"))
+    # Xray creates its own fixed fixture files; use a separate private
+    # workspace for the second exercise, retaining the reviewed core.
+    with tempfile.TemporaryDirectory(prefix="wnt-durable-xray-", dir=str(folder)) as directory:
+        def with_wg(wg_health):
+            def with_awg(awg_health):
+                def with_xray(xray_health):
+                    stage("durable-all-live")
+                    for health in (wg_health, awg_health, xray_health):
+                        health()
+                    stage("durable-all-traffic")
+                xray["deploy"](Path(directory), folder / "xray", durable_alongside=with_xray)
+                wg_health()
+                awg_health()
+            awg["deploy"](folder, durable_alongside=with_awg)
+            wg_health()
+        wg["deploy"](durable_alongside=with_wg)
+    stage("durable-cleaned")
+
+
 
 def main():
     import fcntl
@@ -120,6 +142,7 @@ def main():
             stage("admission")
             admission(modules)
             exercise(modules, folder)
+            exercise_durable(modules, folder)
     print("WNT_MULTI_DEPLOYMENT_OK", flush=True)
 
 
