@@ -306,7 +306,7 @@ def request(nonce):
         return bytes(reply)
 
 
-def deploy(folder, core, *, alongside=None):
+def deploy(folder, core, *, alongside=None, durable_alongside=None):
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
     if not port_free() or not subnet_clear():
@@ -487,6 +487,16 @@ def deploy(folder, core, *, alongside=None):
                         raise RuntimeError("Restarted invalid identity reached sink")
                     if len(hits) != before + int(valid) or child.poll() is not None or not alive():
                         raise RuntimeError("Unexpected restarted data path")
+                    if valid and durable_alongside is not None:
+                        def durable_health():
+                            count = len(hits)
+                            headers, sep, payload = request(nonce).partition(b"\r\n\r\n")
+                            if (not sep or not headers.startswith(b"HTTP/1.0 200 ")
+                                    or payload != body or len(hits) != count + 1
+                                    or child.poll() is not None or not alive()):
+                                raise RuntimeError("Durable Xray data path failed")
+                        durable_alongside(durable_health)
+                        durable_health()
             if inspect("container", sentinel) != sentinel_before:
                 raise RuntimeError("Unrelated container changed")
     finally:
