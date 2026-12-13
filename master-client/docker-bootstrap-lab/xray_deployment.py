@@ -367,10 +367,12 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
         if not port_free() or not subnet_clear():
             raise RuntimeError("Inventory changed")
         stage("network")
-        nid = docker("network", "create", "--subnet", BRIDGE, "--gateway", GATEWAY,
+        nid = docker("network", "create", "--internal", "--subnet", BRIDGE, "--gateway", GATEWAY,
                      "--label", LABEL + "=" + suffix, network)
         if not ID.fullmatch(nid):
             raise RuntimeError("Invalid network ID")
+        if inspect("network", nid)["Internal"] is not True:
+            raise RuntimeError("Xray network is not internal")
         private, public = keypair(core)
         _, wrong_public = keypair(core)
         server, client = profile(private, public, secrets.token_hex(8), str(uuid4()))
@@ -406,9 +408,8 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
                     or row["NetworkSettings"]["Ports"] != binding
                     or os.stat(f"/proc/{pid}/ns/net").st_ino == os.stat("/proc/self/ns/net").st_ino):
                 raise RuntimeError("Unexpected running container")
-            # Remove only this disposable container's default route.
+            # Docker internal network must establish isolation at startup.
             prefix = ("/usr/bin/nsenter", "-t", str(pid), "-n", "--", "/usr/sbin/ip")
-            run(*prefix, "route", "del", "default")
             if run(*prefix, "route", "show", "default") or run(*prefix, "-6", "route", "show", "default"):
                 raise RuntimeError("Unexpected default route")
             alive = lambda: inspect("container", cid)["State"]["Running"]
@@ -451,8 +452,8 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
             # The Xray binary is already the image entrypoint. Verify that
             # the same reviewed configuration is loaded automatically and
             # that Docker retains the restart policy across a restart.
-            # Host-side lab route isolation is still explicitly reapplied;
-            # this is not yet a full VPS reboot recovery test.
+            # Verify isolation without modifying the restarted namespace.
+            # This is not yet a full VPS reboot recovery test.
             config_digest = hashlib.sha256(path.read_bytes()).digest()
             docker("restart", cid, timeout=60)
             restarted = inspect("container", cid)
@@ -466,7 +467,6 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
                     or os.stat(f"/proc/{pid}/ns/net").st_ino == os.stat("/proc/self/ns/net").st_ino):
                 raise RuntimeError("Unexpected restarted Xray container")
             prefix = ("/usr/bin/nsenter", "-t", str(pid), "-n", "--", "/usr/sbin/ip")
-            run(*prefix, "route", "del", "default")
             if run(*prefix, "route", "show", "default") or run(*prefix, "-6", "route", "show", "default"):
                 raise RuntimeError("Unexpected restarted default route")
             wait_listener(PUBLISH_PORT, alive)
