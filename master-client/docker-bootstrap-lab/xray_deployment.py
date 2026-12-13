@@ -339,11 +339,11 @@ def deploy(folder, core, *, alongside=None):
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
             raise RuntimeError("Unexpected image ID")
 
-        def create(name, *args):
+        def create(name, *args, restart="no"):
             cid = docker("create", "--name", name, "--label", LABEL + "=" + suffix,
                          "--read-only", "--cap-drop", "ALL", "--security-opt",
                          "no-new-privileges", "--user", USER, "--pids-limit", "64",
-                         "--memory", "256m", "--log-driver", "none", "--restart", "no",
+                         "--memory", "256m", "--log-driver", "none", "--restart", restart,
                          *args, image)
             if not ID.fullmatch(cid):
                 raise RuntimeError("Unexpected container ID")
@@ -381,7 +381,8 @@ def deploy(folder, core, *, alongside=None):
             stage("container")
             cid = create(network + "-server", "--network", network, "--ip", SERVER,
                          "--publish", "127.0.0.1:443:18443/tcp",
-                         "--mount", f"type=bind,src={path},dst=/config.json,readonly")
+                         "--mount", f"type=bind,src={path},dst=/config.json,readonly",
+                         restart="unless-stopped")
             row = inspect("container", cid)
             host, mounts = row["HostConfig"], row["Mounts"]
             binding = {"18443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "443"}]}
@@ -391,6 +392,7 @@ def deploy(folder, core, *, alongside=None):
                     or host["NetworkMode"] != network or host["PortBindings"] != binding
                     or host["PidsLimit"] != 64 or host["Memory"] != 256*1024*1024
                     or host["LogConfig"]["Type"] != "none"
+                    or host["RestartPolicy"]["Name"] != "unless-stopped"
                     or not set(host["SecurityOpt"] or []).intersection(
                         {"no-new-privileges", "no-new-privileges:true"})
                     or len(mounts) != 1 or mounts[0]["Type"] != "bind"
@@ -446,18 +448,21 @@ def deploy(folder, core, *, alongside=None):
                                     or child.poll() is not None or not alive()):
                                 raise RuntimeError("Concurrent Xray data path failed")
                         alongside(health)
-            # Exercise persistence of the same read-only server config across
-            # an explicit container stop/start, not a VM reboot.
-            docker("stop", cid)
-            if alive():
-                raise RuntimeError("Xray container did not stop")
-            docker("start", cid)
+            # The Xray binary is already the image entrypoint. Verify that
+            # the same reviewed configuration is loaded automatically and
+            # that Docker retains the restart policy across a restart.
+            # Host-side lab route isolation is still explicitly reapplied;
+            # this is not yet a full VPS reboot recovery test.
+            config_digest = hashlib.sha256(path.read_bytes()).digest()
+            docker("restart", cid, timeout=60)
             restarted = inspect("container", cid)
             pid = restarted["State"]["Pid"]
             if (not restarted["State"]["Running"] or type(pid) is not int or pid <= 1
                     or restarted["Image"] != image
                     or restarted["NetworkSettings"]["Ports"] != binding
                     or restarted["Mounts"] != mounts
+                    or restarted["HostConfig"]["RestartPolicy"]["Name"] != "unless-stopped"
+                    or hashlib.sha256(path.read_bytes()).digest() != config_digest
                     or os.stat(f"/proc/{pid}/ns/net").st_ino == os.stat("/proc/self/ns/net").st_ino):
                 raise RuntimeError("Unexpected restarted Xray container")
             prefix = ("/usr/bin/nsenter", "-t", str(pid), "-n", "--", "/usr/sbin/ip")
