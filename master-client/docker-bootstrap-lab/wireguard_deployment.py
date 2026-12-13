@@ -236,9 +236,7 @@ def deploy(*, alongside=None):
         inside("wg", "setconf", "labwg0", "/dev/stdin", data=(
             "[Interface]\nPrivateKey = "+server_key+"\nListenPort = 51820\n"
             "[Peer]\nPublicKey = "+client_pub+"\nAllowedIPs = 198.51.100.2/32\n"))
-        inside("ip", "addr", "add", "198.51.100.1/32", "dev", "labwg0")
-        inside("ip", "route", "add", "198.51.100.2/32", "dev", "labwg0")
-        inside("ip", "route", "add", "198.51.100.3/32", "dev", "labwg0")
+        inside("ip", "addr", "add", "198.51.100.1/30", "dev", "labwg0")
         inside("ip", "link", "set", "labwg0", "up")
         run("/usr/sbin/ip", "link", "add", iface, "type", "wireguard")
         iface_created = True
@@ -269,19 +267,22 @@ def deploy(*, alongside=None):
                 inside("ping", "-I", "labwg0", "-n", "-c", "3", "-W", "3", "198.51.100.2")
             alongside(health)
             health()
-        # A second disposable identity remains authorized throughout revocation.
+        # Rotate the disposable client identity without changing its IP address.
         survivor_key = run("/usr/bin/wg", "genkey")
         survivor_pub = run("/usr/bin/wg", "pubkey", data=survivor_key+"\n")
-        inside("wg", "set", "labwg0", "peer", survivor_pub,
-               "allowed-ips", "198.51.100.3/32")
         # Save only the intended post-revocation configuration in a private
         # lab directory. Never log the private key or use a production path.
         stage("revoke")
         inside("wg", "set", "labwg0", "peer", client_pub, "remove")
-        if inside("wg", "show", "labwg0", "peers") != survivor_pub:
+        if inside("wg", "show", "labwg0", "peers"):
             raise RuntimeError("Peer removal failed")
         run("/usr/bin/ping", "-I", iface, "-n", "-c", "1", "-W", "2",
             "198.51.100.1", expected=(1,))
+        inside("wg", "set", "labwg0", "peer", survivor_pub,
+               "allowed-ips", "198.51.100.2/32")
+        if inside("wg", "show", "labwg0", "peers") != survivor_pub:
+            raise RuntimeError("Replacement peer admission failed")
+        stage("restart-export")
         with tempfile.TemporaryDirectory(prefix="wnt-wg-restart-") as directory:
             saved = Path(directory, "labwg0.conf")
             # Kernel export is authoritative for this disposable interface.
@@ -310,9 +311,7 @@ def deploy(*, alongside=None):
             inside("ip", "link", "add", "labwg0", "type", "wireguard")
             stage("restart-restore")
             inside("wg", "setconf", "labwg0", "/dev/stdin", data=saved.read_text(encoding="ascii"))
-            inside("ip", "addr", "add", "198.51.100.1/32", "dev", "labwg0")
-            inside("ip", "route", "add", "198.51.100.2/32", "dev", "labwg0")
-            inside("ip", "route", "add", "198.51.100.3/32", "dev", "labwg0")
+            inside("ip", "addr", "add", "198.51.100.1/30", "dev", "labwg0")
             inside("ip", "link", "set", "labwg0", "up")
             if (inside("wg", "show", "labwg0", "public-key") != server_pub
                     or inside("wg", "show", "labwg0", "peers") != survivor_pub):
@@ -329,8 +328,6 @@ def deploy(*, alongside=None):
             run("/usr/bin/wg", "setconf", iface, "/dev/stdin", data=(
                 "[Interface]\nPrivateKey = "+survivor_key+"\n[Peer]\nPublicKey = "+server_pub+
                 "\nAllowedIPs = 198.51.100.1/32\nEndpoint = 127.0.0.1:51820\n"))
-            run("/usr/sbin/ip", "addr", "del", "198.51.100.2/32", "dev", iface)
-            run("/usr/sbin/ip", "addr", "add", "198.51.100.3/32", "dev", iface)
             run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.1")
             if inside("wg", "show", "labwg0", "peers") != survivor_pub:
                 raise RuntimeError("Revoked peer reappeared")
