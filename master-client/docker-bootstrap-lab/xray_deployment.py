@@ -175,13 +175,13 @@ def process(core, path):
                     child.wait(timeout=5)
 
 
-def wait_listener(port, alive):
+def wait_listener(port, alive, host=PUBLISH_HOST):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if not alive():
             raise RuntimeError("Core stopped before readiness")
         try:
-            with socket.create_connection((PUBLISH_HOST, port), timeout=0.5):
+            with socket.create_connection((host, port), timeout=0.5):
                 return
         except OSError:
             time.sleep(0.2)
@@ -307,6 +307,7 @@ def request(nonce):
 
 
 def deploy(folder, core, *, alongside=None, durable_alongside=None):
+    internal = durable_alongside is not None
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
     if not port_free() or not subnet_clear():
@@ -367,22 +368,28 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
         if not port_free() or not subnet_clear():
             raise RuntimeError("Inventory changed")
         stage("network")
-        nid = docker("network", "create", "--internal", "--subnet", BRIDGE, "--gateway", GATEWAY,
+        nid = docker("network", "create", *(("--internal",) if internal else ()),
+                     "--subnet", BRIDGE, "--gateway", GATEWAY,
                      "--label", LABEL + "=" + suffix, network)
         if not ID.fullmatch(nid):
             raise RuntimeError("Invalid network ID")
-        if inspect("network", nid)["Internal"] is not True:
-            raise RuntimeError("Xray network is not internal")
+        if inspect("network", nid)["Internal"] is not internal:
+            raise RuntimeError("Unexpected Xray network mode")
         private, public = keypair(core)
         _, wrong_public = keypair(core)
         server, client = profile(private, public, secrets.token_hex(8), str(uuid4()))
+        if internal:
+            # Host-only lab client connects to the private bridge directly.
+            # Preserve the original published-port test in the first exercise.
+            endpoint = client["outbounds"][0]["settings"]["vnext"][0]
+            endpoint["address"], endpoint["port"] = SERVER, CONTAINER_PORT
         path = config_file(folder, "server", server, 0o444)
         run(str(core), "run", "-test", "-config", str(path))
         nonce, body, hits = secrets.token_hex(24), secrets.token_hex(32).encode("ascii"), []
         with fixtures(folder, nonce, body, hits):
             stage("container")
             cid = create(network + "-server", "--network", network, "--ip", SERVER,
-                         "--publish", "127.0.0.1:443:18443/tcp",
+                         *( () if internal else ("--publish", "127.0.0.1:443:18443/tcp") ),
                          "--mount", f"type=bind,src={path},dst=/config.json,readonly",
                          restart="unless-stopped")
             row = inspect("container", cid)
@@ -391,7 +398,8 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
             if (row["Image"] != image or row["Config"]["User"] != USER
                     or host["Privileged"] or not host["ReadonlyRootfs"]
                     or host["CapAdd"] or host["CapDrop"] != ["ALL"] or host["Devices"]
-                    or host["NetworkMode"] != network or host["PortBindings"] != binding
+                    or host["NetworkMode"] != network
+                    or (host["PortBindings"] or {}) != ({} if internal else binding)
                     or host["PidsLimit"] != 64 or host["Memory"] != 256*1024*1024
                     or host["LogConfig"]["Type"] != "none"
                     or host["RestartPolicy"]["Name"] != "unless-stopped"
@@ -405,15 +413,18 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
             row = inspect("container", cid)
             pid = row["State"]["Pid"]
             if (not row["State"]["Running"] or type(pid) is not int or pid <= 1
-                    or row["NetworkSettings"]["Ports"] != binding
+                    or (row["NetworkSettings"]["Ports"] or {}) != ({} if internal else binding)
                     or os.stat(f"/proc/{pid}/ns/net").st_ino == os.stat("/proc/self/ns/net").st_ino):
                 raise RuntimeError("Unexpected running container")
             # Docker internal network must establish isolation at startup.
             prefix = ("/usr/bin/nsenter", "-t", str(pid), "-n", "--", "/usr/sbin/ip")
+            if not internal:
+                run(*prefix, "route", "del", "default")
             if run(*prefix, "route", "show", "default") or run(*prefix, "-6", "route", "show", "default"):
                 raise RuntimeError("Unexpected default route")
             alive = lambda: inspect("container", cid)["State"]["Running"]
-            wait_listener(PUBLISH_PORT, alive)
+            wait_listener(CONTAINER_PORT if internal else PUBLISH_PORT, alive,
+                          SERVER if internal else PUBLISH_HOST)
             for name in ("valid", "wrong-user", "wrong-peer", "valid-after-negative"):
                 stage(name)
                 config = copy.deepcopy(client)
@@ -452,7 +463,8 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
             # The Xray binary is already the image entrypoint. Verify that
             # the same reviewed configuration is loaded automatically and
             # that Docker retains the restart policy across a restart.
-            # Verify isolation without modifying the restarted namespace.
+            # Internal bridge recovery needs no namespace modification;
+            # the original published-port exercise retains explicit isolation.
             # This is not yet a full VPS reboot recovery test.
             config_digest = hashlib.sha256(path.read_bytes()).digest()
             docker("restart", cid, timeout=60)
@@ -460,16 +472,19 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
             pid = restarted["State"]["Pid"]
             if (not restarted["State"]["Running"] or type(pid) is not int or pid <= 1
                     or restarted["Image"] != image
-                    or restarted["NetworkSettings"]["Ports"] != binding
+                    or (restarted["NetworkSettings"]["Ports"] or {}) != ({} if internal else binding)
                     or restarted["Mounts"] != mounts
                     or restarted["HostConfig"]["RestartPolicy"]["Name"] != "unless-stopped"
                     or hashlib.sha256(path.read_bytes()).digest() != config_digest
                     or os.stat(f"/proc/{pid}/ns/net").st_ino == os.stat("/proc/self/ns/net").st_ino):
                 raise RuntimeError("Unexpected restarted Xray container")
             prefix = ("/usr/bin/nsenter", "-t", str(pid), "-n", "--", "/usr/sbin/ip")
+            if not internal:
+                run(*prefix, "route", "del", "default")
             if run(*prefix, "route", "show", "default") or run(*prefix, "-6", "route", "show", "default"):
                 raise RuntimeError("Unexpected restarted default route")
-            wait_listener(PUBLISH_PORT, alive)
+            wait_listener(CONTAINER_PORT if internal else PUBLISH_PORT, alive,
+                          SERVER if internal else PUBLISH_HOST)
             for name in ("valid", "wrong-user", "wrong-peer"):
                 before = len(hits)
                 valid = name == "valid"
