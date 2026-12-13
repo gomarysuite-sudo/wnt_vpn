@@ -267,12 +267,65 @@ def deploy(*, alongside=None):
                 inside("ping", "-I", "labwg0", "-n", "-c", "3", "-W", "3", "198.51.100.2")
             alongside(health)
             health()
+        # A second disposable identity remains authorized throughout revocation.
+        survivor_key = run("/usr/bin/wg", "genkey")
+        survivor_pub = run("/usr/bin/wg", "pubkey", data=survivor_key+"\n")
+        inside("wg", "set", "labwg0", "peer", survivor_pub,
+               "allowed-ips", "198.51.100.3/32")
+        # Save only the intended post-revocation configuration in a private
+        # lab directory. Never log the private key or use a production path.
         stage("revoke")
         inside("wg", "set", "labwg0", "peer", client_pub, "remove")
-        if inside("wg", "show", "labwg0", "peers"):
+        if inside("wg", "show", "labwg0", "peers") != survivor_pub:
             raise RuntimeError("Peer removal failed")
         run("/usr/bin/ping", "-I", iface, "-n", "-c", "1", "-W", "2",
             "198.51.100.1", expected=(1,))
+        with tempfile.TemporaryDirectory(prefix="wnt-wg-restart-") as directory:
+            saved = Path(directory, "labwg0.conf")
+            # Kernel export is authoritative for this disposable interface.
+            # The export must include the survivor, and exclude the revoked peer.
+            config = inside("wg", "showconf", "labwg0")
+            if client_pub in config or survivor_pub not in config:
+                raise RuntimeError("Unexpected post-revocation config")
+            fd = os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as stream:
+                stream.write(config + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            docker("stop", server)
+            if inspect("container", server)["State"]["Running"]:
+                raise RuntimeError("WireGuard container did not stop")
+            docker("start", server)
+            restarted = inspect("container", server)
+            if (not restarted["State"]["Running"] or restarted["Image"] != image_id
+                    or restarted["NetworkSettings"]["Ports"] !=
+                    {"51820/udp": [{"HostIp": "127.0.0.1", "HostPort": "51820"}]}):
+                raise RuntimeError("Unexpected restarted WireGuard container")
+            inside("ip", "route", "del", "default")
+            if inside("ip", "route", "show", "default") or inside("ip", "-6", "route", "show", "default"):
+                raise RuntimeError("Unexpected restarted default route")
+            inside("ip", "link", "add", "labwg0", "type", "wireguard")
+            inside("wg", "setconf", "labwg0", "/dev/stdin", data=saved.read_text(encoding="ascii"))
+            inside("ip", "addr", "add", "198.51.100.1/30", "dev", "labwg0")
+            inside("ip", "link", "set", "labwg0", "up")
+            if (inside("wg", "show", "labwg0", "public-key") != server_pub
+                    or inside("wg", "show", "labwg0", "peers") != survivor_pub):
+                raise RuntimeError("Unexpected restored WireGuard identity")
+            # Clear stale client session by removing/re-adding the peer.
+            run("/usr/bin/wg", "set", iface, "peer", server_pub, "remove")
+            run("/usr/bin/wg", "set", iface, "peer", server_pub,
+                "allowed-ips", "198.51.100.1/32", "endpoint", "127.0.0.1:51820")
+            run("/usr/bin/ping", "-I", iface, "-n", "-c", "1", "-W", "2",
+                "198.51.100.1", expected=(1,))
+            # Reuse the disposable client interface with the surviving key.
+            run("/usr/bin/wg", "setconf", iface, "/dev/stdin", data=(
+                "[Interface]\nPrivateKey = "+survivor_key+"\n[Peer]\nPublicKey = "+server_pub+
+                "\nAllowedIPs = 198.51.100.1/32\nEndpoint = 127.0.0.1:51820\n"))
+            run("/usr/sbin/ip", "addr", "del", "198.51.100.2/32", "dev", iface)
+            run("/usr/sbin/ip", "addr", "add", "198.51.100.3/32", "dev", iface)
+            run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.1")
+            if inside("wg", "show", "labwg0", "peers") != survivor_pub:
+                raise RuntimeError("Revoked peer reappeared")
         run("/usr/bin/ping", "-n", "-c", "1", "-W", "2", "192.0.2.2")
         if (not inspect("container", server)["State"]["Running"]
                 or inspect("container", sentinel) != sentinel_before):
