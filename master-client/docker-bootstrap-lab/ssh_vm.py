@@ -529,7 +529,7 @@ def main():
             wg_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_WG_DEPLOY_STAGE:(inventory|prerequisites|image|conflict|deploy|tunnel|revoke|restart-export|restart-stop|restart-restore|restart-revoked|restart-survivor|cleanup)", line)]
             awg_stages = [line.decode("ascii") for line in lines if re.fullmatch(
-                rb"WNT_AWG_DEPLOY_STAGE:(binary-verify|inventory|prerequisites|image|image-pull|image-digest|image-build|image-identity|image-error-(?:builder-feature|package|storage|network|permission|other)|binary-runtime|conflict|deploy|tunnel|revoke|restart-export|restart-stop|restart-restore|restart-revoked|restart-survivor|cleanup)", line)]
+                rb"WNT_AWG_DEPLOY_STAGE:(binary-verify|inventory|prerequisites|image|image-pull|image-digest|image-build|image-identity|image-error-(?:builder-feature|package|storage|network|permission|other)|binary-runtime|conflict|deploy|tunnel|uapi-admission|uapi-start|uapi-cleaned|revoke|restart-export|restart-stop|restart-restore|restart-revoked|restart-survivor|cleanup)", line)]
             xray_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_XRAY_DEPLOY_STAGE:(binary-verify|inventory|image|conflict|network|container|valid|wrong-user|wrong-peer|valid-after-negative|cleanup)", line)]
             multi_stages = [line.decode("ascii") for line in lines if re.fullmatch(
