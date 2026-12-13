@@ -125,7 +125,7 @@ def main():
         deploy()
 
 
-def deploy(*, alongside=None):
+def deploy(*, alongside=None, durable_alongside=None):
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
     if not subnet_clear() or not port_free():
@@ -364,6 +364,13 @@ def deploy(*, alongside=None):
             run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.1")
             if inside("wg", "show", "labwg0", "peers") != survivor_pub:
                 raise RuntimeError("Revoked peer reappeared")
+            if durable_alongside is not None:
+                def durable_health():
+                    ready()
+                    run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.1")
+                    inside("ping", "-I", "labwg0", "-n", "-c", "3", "-W", "3", "198.51.100.2")
+                durable_alongside(durable_health)
+                durable_health()
         run("/usr/bin/ping", "-n", "-c", "1", "-W", "2", "192.0.2.2")
         if (not inspect("container", server)["State"]["Running"]
                 or inspect("container", sentinel) != sentinel_before):

@@ -204,7 +204,8 @@ def execute(port, password, fingerprint, *, confirmed=False, tampered=False, mod
                     raise ApiError("SSH bootstrap command failed")
                 if operation == "multi":
                     if bytes(output) != (b"WNT_XRAY_DEPLOYMENT_OK\nWNT_AWG_DEPLOYMENT_OK\n"
-                                         b"WNT_WG_DEPLOYMENT_OK\nWNT_MULTI_DEPLOYMENT_OK\n"):
+                                         b"WNT_WG_DEPLOYMENT_OK\nWNT_XRAY_DEPLOYMENT_OK\n"
+                                         b"WNT_AWG_DEPLOYMENT_OK\nWNT_WG_DEPLOYMENT_OK\nWNT_MULTI_DEPLOYMENT_OK\n"):
                         raise ApiError("Invalid joint deployment receipt")
                     return True
                 if operation == "xray":
@@ -528,11 +529,11 @@ def main():
             wg_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_WG_DEPLOY_STAGE:(inventory|prerequisites|image|conflict|deploy|tunnel|revoke|restart-export|restart-stop|restart-restore|restart-revoked|restart-survivor|cleanup)", line)]
             awg_stages = [line.decode("ascii") for line in lines if re.fullmatch(
-                rb"WNT_AWG_DEPLOY_STAGE:(binary-verify|inventory|prerequisites|image|image-pull|image-digest|image-build|image-identity|image-error-(?:builder-feature|package|storage|network|permission|other)|binary-runtime|conflict|deploy|tunnel|revoke|restart-export|restart-stop|restart-restore|restart-revoked|restart-survivor|cleanup)", line)]
+                rb"WNT_AWG_DEPLOY_STAGE:(binary-verify|inventory|prerequisites|image|image-pull|image-digest|image-build|image-identity|image-error-(?:builder-feature|package|storage|network|permission|other)|binary-runtime|conflict|deploy|tunnel|uapi-admission|uapi-start|uapi-cleaned|revoke|restart-export|restart-stop|restart-restore|restart-revoked|restart-survivor|cleanup)", line)]
             xray_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_XRAY_DEPLOY_STAGE:(binary-verify|inventory|image|conflict|network|container|valid|wrong-user|wrong-peer|valid-after-negative|cleanup)", line)]
             multi_stages = [line.decode("ascii") for line in lines if re.fullmatch(
-                rb"WNT_MULTI_DEPLOY_STAGE:(binary-verify|admission|all-live|all-traffic|xray-cleaned|awg-cleaned|wg-cleaned)", line)]
+                rb"WNT_MULTI_DEPLOY_STAGE:(binary-verify|admission|all-live|all-traffic|xray-cleaned|awg-cleaned|wg-cleaned|durable-all-live|durable-all-traffic|durable-cleaned)", line)]
             print("Guest joint stages:", ", ".join(multi_stages), flush=True)
             print("Guest Xray stages:", ", ".join(xray_stages), flush=True)
             print("Guest AmneziaWG stages:", ", ".join(awg_stages), flush=True)

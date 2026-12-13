@@ -175,7 +175,7 @@ def main():
             deploy(Path(folder))
 
 
-def deploy(payload, *, alongside=None):
+def deploy(payload, *, alongside=None, durable_alongside=None):
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
     if not subnet_clear() or not port_free():
@@ -202,6 +202,7 @@ def deploy(payload, *, alongside=None):
     created = []
     nid = image_id = None
     client = None
+    owns_uapi = False
     try:
         stage("image")
         stage("image-pull")
@@ -309,8 +310,12 @@ def deploy(payload, *, alongside=None):
         stage("tunnel")
         tool = str(payload / "awg")
         # No host AWG state may pre-exist. The VM is discarded afterwards.
-        if Path("/run/amneziawg").exists() or Path("/run/amneziawg").is_symlink():
+        uapi = Path("/run/amneziawg")
+        stage("uapi-admission")
+        if uapi.exists() or uapi.is_symlink():
             raise RuntimeError("Unexpected existing AWG UAPI state")
+        owns_uapi = True
+        stage("uapi-start")
         client = subprocess.Popen([str(payload / "amneziawg-go"), "-f", iface],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, env={**ENV, "LOG_LEVEL": "silent"})
@@ -472,6 +477,13 @@ def deploy(payload, *, alongside=None):
             inside("ping", "-I", "labawg0", "-n", "-c", "3", "-W", "3", "198.51.100.6")
             if inside("awg", "show", "labawg0", "peers") != replacement_pub:
                 raise RuntimeError("Revoked AWG peer reappeared")
+            if durable_alongside is not None:
+                def durable_health():
+                    ready()
+                    run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.5")
+                    inside("ping", "-I", "labawg0", "-n", "-c", "3", "-W", "3", "198.51.100.6")
+                durable_alongside(durable_health)
+                durable_health()
         run("/usr/bin/ping", "-n", "-c", "1", "-W", "2", "192.0.2.18")
         if (not inspect("container", server)["State"]["Running"]
                 or inspect("container", sentinel) != sentinel_before):
@@ -489,6 +501,14 @@ def deploy(payload, *, alongside=None):
                     client.wait(timeout=10)
                 if run("/usr/sbin/ip", "-j", "link", "show", "dev", iface, expected=(0, 1)) not in ("", "[]"):
                     raise RuntimeError("AWG client interface survived")
+                # The engine may leave its empty runtime directory behind.
+                # Remove only a directory absent before this owned process
+                # started; never recurse or remove unexpected socket files.
+                if owns_uapi and (uapi.exists() or uapi.is_symlink()):
+                    if uapi.is_symlink() or not uapi.is_dir() or uapi.stat().st_uid != 0:
+                        raise RuntimeError("Unexpected AWG runtime directory")
+                    uapi.rmdir()
+                stage("uapi-cleaned")
             except Exception:
                 failures.append("interface")
         for cid in reversed(created.copy()):
