@@ -96,6 +96,15 @@ def prepare_transaction(filename, server_id, local_policy, *,
     rolls back in the kernel. No automatic rollback after ambiguous outcomes.
     """
     desired = read_desired(filename, server_id)
+    return _prepare_from_desired(server_id, desired, local_policy,
+        reserved_mark=reserved_mark, classifier_ready=classifier_ready,
+        observed_table=observed_table, previous_owned=previous_owned,
+        absence_confirmed=absence_confirmed)
+
+
+def _prepare_from_desired(server_id, desired, local_policy, *,
+                          reserved_mark, classifier_ready, observed_table,
+                          previous_owned=None, absence_confirmed=False):
     if desired is None:
         raise AgentError("No accepted P2P policy")
     revision, block = desired
