@@ -128,6 +128,8 @@ def main():
         from vps_profile import profile
         vps_server, vps_client = profile(private, public, short_id, user_id)
         check(core, folder, "vps-bridge-server", vps_server)
+        blocked_server, _ = profile(private, public, short_id, user_id, block_p2p=True)
+        check(core, folder, "vps-p2p-deny-server", blocked_server)
         check(core, folder, "vps-loopback-published-client", vps_client)
         server, client = pair(private, public, short_id, user_id, "raw", "xtls-rprx-vision")
         bad = copy.deepcopy(client)

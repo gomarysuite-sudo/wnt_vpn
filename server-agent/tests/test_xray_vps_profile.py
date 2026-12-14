@@ -55,3 +55,21 @@ def test_bridge_overlap():
     assert lab.overlap(["192.0.2.8/29"])
     with pytest.raises(ValueError):
         lab.overlap(["not-a-cidr"])
+
+
+def test_p2p_policy_preserves_original_routing_and_client():
+    args = (encoded(1), encoded(2), "0123456789abcdef", str(uuid4()))
+    original, client = lab.profile(*args)
+    allowed, allowed_client = lab.profile(*args, block_p2p=False)
+    blocked, blocked_client = lab.profile(*args, block_p2p=True)
+    assert allowed == original
+    assert client == allowed_client == blocked_client
+    assert blocked["routing"]["rules"][0] == {
+        "type": "field", "protocol": ["bittorrent"], "outboundTag": "deny"}
+    assert blocked["routing"]["rules"][1:] == original["routing"]["rules"]
+    assert blocked["outbounds"] == original["outbounds"]
+    assert blocked["inbounds"][0]["sniffing"]["routeOnly"] is True
+    assert "sniffing" not in original["inbounds"][0]
+    for invalid in ("true", 1, None):
+        with pytest.raises(ValueError):
+            lab.profile(*args, block_p2p=invalid)

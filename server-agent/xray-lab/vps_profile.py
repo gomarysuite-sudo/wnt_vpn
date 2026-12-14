@@ -25,8 +25,10 @@ def key(value):
         raise ValueError("Invalid fixture key")
 
 
-def profile(private, public, short_id, account):
+def profile(private, public, short_id, account, *, block_p2p=False):
     """No caller-supplied host, port, transport, outbound or route."""
+    if type(block_p2p) is not bool:
+        raise ValueError("Invalid P2P policy")
     key(private)
     key(public)
     if private == public:
@@ -62,6 +64,14 @@ def profile(private, public, short_id, account):
                                 "ip": [GATEWAY + "/32"], "port": str(SINK_PORT),
                                 "outboundTag": "sink"}]},
     }
+    if block_p2p:
+        # Sniff for classification only; do not rewrite the destination.
+        server["inbounds"][0]["sniffing"] = {
+            "enabled": True, "destOverride": ["http", "tls"], "routeOnly": True,
+        }
+        server["routing"]["rules"].insert(0, {
+            "type": "field", "protocol": ["bittorrent"], "outboundTag": "deny",
+        })
     client = {
         "log": {"loglevel": "none"},
         "inbounds": [{"listen": PUBLISH_HOST, "port": SOCKS_PORT, "protocol": "socks",
