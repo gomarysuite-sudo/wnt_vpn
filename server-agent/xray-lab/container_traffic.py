@@ -110,7 +110,7 @@ def inner(core, image, anchor, label):
                 or path.parent.stat().st_uid != os.getuid()
                 or stat.S_IMODE(path.parent.stat().st_mode) != 0o700
                 or path.name not in {"server.json", "valid.json", "wrong-user.json",
-                                     "wrong-peer.json", "valid-after-negative.json"}):
+                                     "wrong-peer.json", "valid-after-negative.json", "p2p-blocked.json"}):
             raise RuntimeError("Refusing unexpected configuration mount")
         # A non-root container can read the single ephemeral file, but the
         # parent remains private on the host. Never copy secrets to an image.
@@ -178,7 +178,7 @@ def outer(archive):
                 "--", "/usr/bin/env", "GITHUB_ACTIONS=true",
                 "WNT_XRAY_CONFIG_LAB=1", f"WNT_HOST_NETNS={host_ns}",
                 sys.executable, str(Path(__file__).resolve()), "--inner",
-                str(core), image, anchor, label], timeout=180, check=True)
+                str(core), image, anchor, label], timeout=300, check=True)
         finally:
             if image is not None and IMAGE.fullmatch(image):
                 failures = []
