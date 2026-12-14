@@ -100,6 +100,60 @@ def exercise(modules, folder):
 def exercise_durable(modules, folder):
     """Keep all three restored server instances alive during traffic checks."""
     wg, awg, xray = (modules[name] for name in ("wg", "awg", "xray"))
+    import json
+    import stat
+    states = {}
+
+    def record(protocol, cid, config, server_pub, peer_pub):
+        if protocol not in ("wg", "awg", "xray") or protocol in states:
+            raise RuntimeError("Unexpected durable state identity")
+        if not re.fullmatch(r"[a-f0-9]{64}", cid):
+            raise RuntimeError("Invalid durable container ID")
+        if (not config.is_absolute() or config.is_symlink()
+                or not stat.S_ISREG(config.stat().st_mode)
+                or config.stat().st_uid != 0
+                or config.parent.stat().st_mode & 0o077):
+            raise RuntimeError("Unprotected durable config")
+        if protocol != "xray" and (config.stat().st_mode & 0o077
+                or not all(isinstance(k, str) and re.fullmatch(r"[A-Za-z0-9+/]{43}=", k)
+                           for k in (server_pub, peer_pub))):
+            raise RuntimeError("Invalid durable peer metadata")
+        row = modules[protocol]["inspect"]("container", cid)
+        mounts = [m for m in row["Mounts"] if m["Type"] == "bind"]
+        if (not row["State"]["Running"]
+                or row["HostConfig"]["RestartPolicy"]["Name"] != "unless-stopped"
+                or len(mounts) != 1 or mounts[0]["RW"]
+                or mounts[0]["Source"] != str(config)):
+            raise RuntimeError("Unexpected durable container state")
+        states[protocol] = {
+            "id": cid, "image": row["Image"], "config": str(config),
+            "sha256": hashlib.sha256(config.read_bytes()).hexdigest(),
+            "server_public": server_pub, "peer_public": peer_pub,
+        }
+
+    def check_checkpoint():
+        if set(states) != {"wg", "awg", "xray"} or len({v["id"] for v in states.values()}) != 3:
+            raise RuntimeError("Incomplete joint checkpoint")
+        # No private keys or configuration contents enter the checkpoint.
+        # Keep even the public metadata private and out of CI logs.
+        checkpoint = folder / "reboot-state.json"
+        fd = os.open(checkpoint, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            json.dump(states, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        loaded = json.loads(checkpoint.read_text(encoding="ascii"))
+        if loaded != states:
+            raise RuntimeError("Checkpoint round trip failed")
+        for protocol, state in loaded.items():
+            row = modules[protocol]["inspect"]("container", state["id"])
+            if (not row["State"]["Running"] or row["Image"] != state["image"]
+                    or row["HostConfig"]["RestartPolicy"]["Name"] != "unless-stopped"
+                    or hashlib.sha256(Path(state["config"]).read_bytes()).hexdigest() != state["sha256"]):
+                raise RuntimeError("Checkpoint verification failed")
+        stage("durable-checkpoint")
+        checkpoint.unlink()
+
     # Xray creates its own fixed fixture files; use a separate private
     # workspace for the second exercise, retaining the reviewed core.
     with tempfile.TemporaryDirectory(prefix="wnt-durable-xray-", dir=str(folder)) as directory:
@@ -110,12 +164,13 @@ def exercise_durable(modules, folder):
                     for health in (wg_health, awg_health, xray_health):
                         health()
                     stage("durable-all-traffic")
-                xray["deploy"](Path(directory), folder / "xray", durable_alongside=with_xray)
+                    check_checkpoint()
+                xray["deploy"](Path(directory), folder / "xray", durable_alongside=with_xray, durable_state=record)
                 wg_health()
                 awg_health()
-            awg["deploy"](folder, durable_alongside=with_awg)
+            awg["deploy"](folder, durable_alongside=with_awg, durable_state=record)
             wg_health()
-        wg["deploy"](durable_alongside=with_wg)
+        wg["deploy"](durable_alongside=with_wg, durable_state=record)
     stage("durable-cleaned")
 
 
