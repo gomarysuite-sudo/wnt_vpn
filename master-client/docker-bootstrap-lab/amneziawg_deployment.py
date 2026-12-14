@@ -389,7 +389,7 @@ def deploy(payload, *, alongside=None, durable_alongside=None, durable_state=Non
         if inside("awg", "show", "labawg0", "peers") != replacement_pub:
             raise RuntimeError("Replacement peer admission failed")
         stage("restart-export")
-        with tempfile.TemporaryDirectory(prefix="wnt-awg-restart-") as directory:
+        with tempfile.TemporaryDirectory(prefix="wnt-awg-restart-", dir="/var/tmp") as directory:
             saved = Path(directory, "labawg0.conf")
             config = inside("awg", "showconf", "labawg0")
             if client_pub in config or replacement_pub not in config:
