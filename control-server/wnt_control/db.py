@@ -43,6 +43,9 @@ class Server(Base):
     protocol: Mapped[str] = mapped_column(String(32))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
+    block_p2p: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    p2p_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+
 class Grant(Base):
     __tablename__ = "server_grants"
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)

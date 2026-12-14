@@ -32,3 +32,7 @@ Development baseline; no production binaries yet.
 5. Produce signed installers only after tests. Keep GPL-3.0 corresponding-source obligations and third-party notices when distributing modified upstream software.
 
 Full multi-hop with independent tunnel segments and mixed protocols is a separate later feature. Do not equate it with relay forwarding.
+
+### Mandatory P2P / Torrent Control release gate
+
+See [P2P traffic control requirements](docs/p2p-traffic-control.md). Desired per-server policy does not prove node enforcement.

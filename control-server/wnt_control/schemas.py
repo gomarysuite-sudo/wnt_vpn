@@ -41,6 +41,10 @@ class CreateUser(Login):
 class SetEnabled(StrictModel):
     enabled: bool
 
+class P2PPolicyInput(StrictModel):
+    block_p2p: bool = Field(strict=True)
+    expected_revision: int = Field(strict=True, ge=0, le=2147483646)
+
 class Protocol(StrEnum):
     awg = "amneziawg"
     wg = "wireguard"

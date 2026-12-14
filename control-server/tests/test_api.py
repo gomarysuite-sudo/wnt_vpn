@@ -820,3 +820,34 @@ def test_lab_issuer_rejects_multiple_peers_and_nonlab_server(env, monkeypatch):
             with pytest.raises(LabIssuanceError):
                 issue_lab_add(db, signer, intent_id=intent, expected_server_id=server_id,
                               expected_account_id=alice, confirmed=True)
+
+
+def test_admin_p2p_policy_revision_and_isolation(env):
+    from wnt_control.db import Audit, Server
+    c, db = env
+    a = login(c)
+    _, user = add_user(c, a, "p2p-user")
+    first, second = add_server(c, a), add_server(c, a, "Other VPN")
+    path = f"/v1/admin/servers/{first}/p2p-policy"
+    other = f"/v1/admin/servers/{second}/p2p-policy"
+    initial = {"server_id": first, "block_p2p": False, "revision": 0,
+               "enforcement_status": "unverified"}
+    assert c.get(path, headers=a).json() == initial
+    assert c.get(path).status_code == 401
+    assert c.get(path, headers=user).status_code == 403
+    payload = {"block_p2p": True, "expected_revision": 0}
+    assert c.put(path, headers=user, json=payload).status_code == 403
+    assert c.put(path, headers=a, json={**payload, "block_p2p": "true"}).status_code == 422
+    assert c.put(path, headers=a, json={**payload, "unexpected": True}).status_code == 422
+    assert c.put(path, headers=a, json=payload).json() == {
+        **initial, "block_p2p": True, "revision": 1}
+    assert c.put(path, headers=a, json=payload).status_code == 409
+    assert c.put(path, headers=a, json={**payload, "expected_revision": 1}).json()["revision"] == 1
+    assert c.get(other, headers=a).json()["block_p2p"] is False
+    with db.session() as s:
+        assert s.get(Server, first).block_p2p is True
+    assert c.put(path, headers=a, json={"block_p2p": False, "expected_revision": 1}).json() == {
+        **initial, "revision": 2}
+    with db.session() as s:
+        actions = set(s.scalars(select(Audit.action).where(Audit.subject_id == first)))
+        assert {"p2p.block", "p2p.allow"} <= actions

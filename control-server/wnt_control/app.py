@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from .limits import BodyLimitMiddleware, RateLimiter, RateRule, source_identity
 from .mfa import Mfa
 from .db import AgentReceipt, Audit, AuthSession, Database, Device, Grant, NodeIdentity, PeerIntent, Report, Server, User, hasher, now
-from .schemas import CreateUser, DeviceInput, Login, PeerRegistration, ReportInput, ReportStatus, ServerInput, SetEnabled, StatusInput
+from .schemas import CreateUser, DeviceInput, Login, P2PPolicyInput, PeerRegistration, ReportInput, ReportStatus, ServerInput, SetEnabled, StatusInput
 
 TOKEN_TTL = 3600
 
@@ -215,6 +215,37 @@ def create_app(database_url=None, *, rate_limit_key=None, mfa_key=None):
         audit(s, actor, "server.enable" if data.enabled else "server.disable", server.id)
         s.commit()
         return public_server(server)
+
+    def p2p_policy(server):
+        return {"server_id": server.id, "block_p2p": server.block_p2p,
+                "revision": server.p2p_revision, "enforcement_status": "unverified"}
+
+    @app.get("/v1/admin/servers/{server_id}/p2p-policy")
+    def get_p2p_policy(server_id: UUID, actor: User = Depends(admin), s: Session = Depends(session)):
+        server = s.get(Server, str(server_id))
+        if not server:
+            raise HTTPException(404, "Server not found")
+        return p2p_policy(server)
+
+    @app.put("/v1/admin/servers/{server_id}/p2p-policy")
+    def set_p2p_policy(server_id: UUID, data: P2PPolicyInput, actor: User = Depends(admin), s: Session = Depends(session)):
+        server = s.get(Server, str(server_id))
+        if not server:
+            raise HTTPException(404, "Server not found")
+        if server.p2p_revision != data.expected_revision:
+            raise HTTPException(409, "P2P policy revision conflict")
+        if server.block_p2p == data.block_p2p:
+            return p2p_policy(server)
+        result = s.execute(update(Server).where(
+            Server.id == str(server_id), Server.p2p_revision == data.expected_revision
+        ).values(block_p2p=data.block_p2p, p2p_revision=data.expected_revision + 1))
+        if result.rowcount != 1:
+            s.rollback()
+            raise HTTPException(409, "P2P policy revision conflict")
+        audit(s, actor, "p2p.block" if data.block_p2p else "p2p.allow", str(server_id))
+        s.commit()
+        s.refresh(server)
+        return p2p_policy(server)
 
     @app.get("/v1/admin/users/{user_id}/servers")
     def list_user_server_access(
