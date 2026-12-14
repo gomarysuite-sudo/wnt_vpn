@@ -172,6 +172,14 @@ def exercise_durable(modules, folder):
             os.close(fd)
         stage("durable-handoff")
         checkpoint.unlink()
+        # Deliberately transfer ownership to the post-boot verifier. This
+        # process runs only in the disposable VM, whose disk is destroyed
+        # by CI even on failure. Bypass context cleanup so the exact live
+        # containers and bind-mounted files survive until the power cycle.
+        # The transient systemd unit reaps its client and fixture processes.
+        os.sync()
+        print("WNT_MULTI_REBOOT_HANDOFF_OK", flush=True)
+        os._exit(0)
 
     # Xray creates its own fixed fixture files; use a separate private
     # workspace for the second exercise, retaining the reviewed core.
