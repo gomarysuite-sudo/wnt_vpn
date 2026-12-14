@@ -125,7 +125,7 @@ def main():
         deploy()
 
 
-def deploy(*, alongside=None, durable_alongside=None):
+def deploy(*, alongside=None, durable_alongside=None, durable_state=None):
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
     if not subnet_clear() or not port_free():
@@ -369,6 +369,8 @@ def deploy(*, alongside=None, durable_alongside=None):
                     ready()
                     run("/usr/bin/ping", "-I", iface, "-n", "-c", "3", "-W", "3", "198.51.100.1")
                     inside("ping", "-I", "labwg0", "-n", "-c", "3", "-W", "3", "198.51.100.2")
+                if durable_state is not None:
+                    durable_state("wg", server, saved, server_pub, survivor_pub)
                 durable_alongside(durable_health)
                 durable_health()
         run("/usr/bin/ping", "-n", "-c", "1", "-W", "2", "192.0.2.2")
