@@ -306,7 +306,7 @@ def request(nonce):
         return bytes(reply)
 
 
-def deploy(folder, core, *, alongside=None, durable_alongside=None):
+def deploy(folder, core, *, alongside=None, durable_alongside=None, durable_state=None):
     internal = durable_alongside is not None
     stage("inventory")
     before_containers, before_networks = ids("container"), ids("network")
@@ -510,6 +510,8 @@ def deploy(folder, core, *, alongside=None, durable_alongside=None):
                                     or payload != body or len(hits) != count + 1
                                     or child.poll() is not None or not alive()):
                                 raise RuntimeError("Durable Xray data path failed")
+                        if durable_state is not None:
+                            durable_state("xray", cid, path, None, None)
                         durable_alongside(durable_health)
                         durable_health()
             if inspect("container", sentinel) != sentinel_before:
