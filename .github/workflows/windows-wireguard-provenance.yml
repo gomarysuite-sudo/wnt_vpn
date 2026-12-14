@@ -21,6 +21,9 @@ on:
       - 'user-client/wnt_user/key_vault.py'
       - 'user-client/wnt_user/windows_acl.py'
       - '.github/workflows/windows-wireguard-provenance.yml'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

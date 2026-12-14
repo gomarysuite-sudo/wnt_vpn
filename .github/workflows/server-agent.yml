@@ -28,6 +28,9 @@ on:
       - 'user-client/wnt_user/latency_selection.py'
       - 'user-client/wnt_user/api.py'
       - '.github/workflows/server-agent.yml'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
