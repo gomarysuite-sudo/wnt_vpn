@@ -23,18 +23,18 @@ def test_fresh_migration_matches_models(monkeypatch, tmp_path):
         assert "ix_rate_buckets_expires_at" in {i["name"] for i in inspector.get_indexes("rate_buckets")}
         with engine.connect() as conn:
             from sqlalchemy import text
-            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0005_node_identities"
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0006_p2p_policy"
     finally:
         engine.dispose()
     # Security policy: downgrade must not discard pending peer removals.
     import pytest
-    with pytest.raises(RuntimeError, match="pinned VPS identities"):
+    with pytest.raises(RuntimeError, match="Removing P2P policy"):
         command.downgrade(config, "base")
     engine = create_engine(url)
     try:
         from sqlalchemy import text
         with engine.connect() as conn:
-            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0005_node_identities"
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0006_p2p_policy"
         assert set(Base.metadata.tables) <= set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
@@ -81,7 +81,7 @@ def test_peer_intent_migration_from_mfa(monkeypatch, tmp_path):
         assert {index["name"] for index in inspector.get_indexes("peer_intents")} >= {
             "ix_peer_intents_device_id", "ix_peer_intents_server_id"}
         with engine.connect() as conn:
-            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0005_node_identities"
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0006_p2p_policy"
     finally:
         engine.dispose()
 
@@ -104,7 +104,7 @@ def test_agent_receipt_migration_from_peer_intents(monkeypatch, tmp_path):
         assert "ix_agent_receipts_server_id" in {
             x["name"] for x in inspect(engine).get_indexes("agent_receipts")}
         with engine.connect() as conn:
-            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0005_node_identities"
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0006_p2p_policy"
     finally:
         engine.dispose()
 
@@ -125,6 +125,6 @@ def test_node_identity_migration_from_receipts(monkeypatch, tmp_path):
     try:
         assert "node_identities" in inspect(engine).get_table_names()
         with engine.connect() as conn:
-            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0005_node_identities"
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0006_p2p_policy"
     finally:
         engine.dispose()
