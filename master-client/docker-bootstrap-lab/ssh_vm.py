@@ -533,7 +533,7 @@ def main():
             xray_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_XRAY_DEPLOY_STAGE:(binary-verify|inventory|image|conflict|network|container|valid|wrong-user|wrong-peer|valid-after-negative|cleanup)", line)]
             multi_stages = [line.decode("ascii") for line in lines if re.fullmatch(
-                rb"WNT_MULTI_DEPLOY_STAGE:(binary-verify|admission|all-live|all-traffic|xray-cleaned|awg-cleaned|wg-cleaned|durable-all-live|durable-all-traffic|durable-cleaned)", line)]
+                rb"WNT_MULTI_DEPLOY_STAGE:(binary-verify|admission|all-live|all-traffic|xray-cleaned|awg-cleaned|wg-cleaned|durable-all-live|durable-all-traffic|durable-checkpoint|durable-cleaned)", line)]
             print("Guest joint stages:", ", ".join(multi_stages), flush=True)
             print("Guest Xray stages:", ", ".join(xray_stages), flush=True)
             print("Guest AmneziaWG stages:", ", ".join(awg_stages), flush=True)
