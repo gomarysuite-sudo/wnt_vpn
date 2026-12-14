@@ -405,6 +405,23 @@ def main():
             boot_before = guest_boot_command("/usr/bin/cat /proc/sys/kernel/random/boot_id")
             if not re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot_before):
                 raise RuntimeError("Invalid initial boot identity")
+            checkpoint_digest = guest_boot_command(
+                "sudo -n -- /usr/bin/sha256sum /var/lib/wnt-vpn-reboot-lab/checkpoint.json")
+            if not re.fullmatch(rb"[0-9a-f]{64}  /var/lib/wnt-vpn-reboot-lab/checkpoint.json", checkpoint_digest):
+                raise RuntimeError("Invalid VPN checkpoint digest")
+            # Verify metadata schema and original boot identity without
+            # returning any of the checkpoint contents over SSH.
+            verify_checkpoint = (
+                "import json,os,stat; from pathlib import Path; "
+                "p=Path('/var/lib/wnt-vpn-reboot-lab/checkpoint.json'); "
+                "assert not p.is_symlink() and p.stat().st_uid==0 "
+                "and stat.S_IMODE(p.stat().st_mode)==0o600; "
+                "d=json.loads(p.read_text()); "
+                "assert d['version']==1 and set(d['containers'])=={'wg','awg','xray'}; "
+                "print(d['boot_id'])")
+            checkpoint_command = "sudo -n -- /usr/bin/python3 -I -c " + shlex.quote(verify_checkpoint)
+            if guest_boot_command(checkpoint_command) != boot_before:
+                raise RuntimeError("VPN checkpoint boot identity mismatch")
             # A bounded, isolated persistence canary. No published ports,
             # no VPN keys, no host mounts, no capabilities, no public network.
             # The fixed image was already used by the bootstrap smoke test,
@@ -461,6 +478,15 @@ def main():
                     or boot_after == boot_before):
                 raise RuntimeError("New kernel boot identity not verified")
             print("Verified new kernel boot identity and unchanged SSH host pin.", flush=True)
+            if guest_boot_command(
+                    "sudo -n -- /usr/bin/sha256sum /var/lib/wnt-vpn-reboot-lab/checkpoint.json") != checkpoint_digest:
+                raise RuntimeError("VPN checkpoint changed across reboot")
+            if guest_boot_command(checkpoint_command) != boot_before:
+                raise RuntimeError("Original VPN checkpoint identity lost")
+            guest_boot_command("sudo -n -- /bin/rm /var/lib/wnt-vpn-reboot-lab/checkpoint.json")
+            guest_boot_command("sudo -n -- /bin/rmdir /var/lib/wnt-vpn-reboot-lab")
+            print("Verified VPN checkpoint metadata across actual VPS power cycle.", flush=True)
+
             # SSH can become ready before Docker completes its boot job.
             # Poll read-only systemd state with a bounded deadline. Do not
             # start the service or run the installer to make this test pass.
@@ -533,7 +559,7 @@ def main():
             xray_stages = [line.decode("ascii") for line in lines if re.fullmatch(
                 rb"WNT_XRAY_DEPLOY_STAGE:(binary-verify|inventory|image|conflict|network|container|valid|wrong-user|wrong-peer|valid-after-negative|cleanup)", line)]
             multi_stages = [line.decode("ascii") for line in lines if re.fullmatch(
-                rb"WNT_MULTI_DEPLOY_STAGE:(binary-verify|admission|all-live|all-traffic|xray-cleaned|awg-cleaned|wg-cleaned|durable-all-live|durable-all-traffic|durable-checkpoint|durable-cleaned)", line)]
+                rb"WNT_MULTI_DEPLOY_STAGE:(binary-verify|admission|all-live|all-traffic|xray-cleaned|awg-cleaned|wg-cleaned|durable-all-live|durable-all-traffic|durable-checkpoint|durable-handoff|durable-cleaned)", line)]
             print("Guest joint stages:", ", ".join(multi_stages), flush=True)
             print("Guest Xray stages:", ", ".join(xray_stages), flush=True)
             print("Guest AmneziaWG stages:", ", ".join(awg_stages), flush=True)
