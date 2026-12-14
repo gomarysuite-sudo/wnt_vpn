@@ -152,6 +152,25 @@ def exercise_durable(modules, folder):
                     or hashlib.sha256(Path(state["config"]).read_bytes()).hexdigest() != state["sha256"]):
                 raise RuntimeError("Checkpoint verification failed")
         stage("durable-checkpoint")
+        # Save an independently verifiable handoff on the guest disk.
+        # This first handoff gate preserves metadata only, not live resources.
+        handoff = Path("/var/lib/wnt-vpn-reboot-lab")
+        handoff.mkdir(mode=0o700)
+        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", boot_id):
+            raise RuntimeError("Invalid checkpoint boot identity")
+        document = {"version": 1, "boot_id": boot_id, "containers": loaded}
+        fd = os.open(handoff / "checkpoint.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            json.dump(document, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        fd = os.open(handoff, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        stage("durable-handoff")
         checkpoint.unlink()
 
     # Xray creates its own fixed fixture files; use a separate private
