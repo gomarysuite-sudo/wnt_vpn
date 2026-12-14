@@ -6,13 +6,10 @@ on:
       - 'server-agent/xray-lab/vps_profile.py'
       - 'server-agent/xray-lab/fetch_core.py'
       - '.github/workflows/docker-bootstrap-vm.yml'
-  push:
-    branches: [develop]
-    paths:
-      - 'master-client/docker-bootstrap-lab/**'
-      - 'server-agent/xray-lab/vps_profile.py'
-      - 'server-agent/xray-lab/fetch_core.py'
-      - '.github/workflows/docker-bootstrap-vm.yml'
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

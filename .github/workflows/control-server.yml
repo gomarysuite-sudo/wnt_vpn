@@ -17,17 +17,20 @@ on:
       - develop
     paths:
       - 'control-server/**'
-      - 'master-client/**'
-      - 'user-client/**'
-      - 'server-agent/**'
+      - 'master-client/wnt_master/**'
+      - 'user-client/wnt_user/**'
+      - 'server-agent/wnt_agent/**'
       - '.github/workflows/control-server.yml'
   pull_request:
     paths:
       - 'control-server/**'
-      - 'master-client/**'
-      - 'user-client/**'
-      - 'server-agent/**'
+      - 'master-client/wnt_master/**'
+      - 'user-client/wnt_user/**'
+      - 'server-agent/wnt_agent/**'
       - '.github/workflows/control-server.yml'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
