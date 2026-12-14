@@ -149,9 +149,9 @@ def request(nonce, *, handshake=None):
             if not part:
                 break
             reply.extend(part)
-            headers, sep, payload = reply.partition(b"\\r\\n\\r\\n")
+            headers, sep, payload = reply.partition(b"\r\n\r\n")
             if sep:
-                lengths = re.findall(rb"(?im)^Content-Length: ([0-9]{1,4})\\r?$", headers)
+                lengths = re.findall(rb"(?im)^Content-Length: ([0-9]{1,4})\r?$", headers)
                 if len(lengths) != 1 or int(lengths[0]) > MAX_REPLY:
                     raise RuntimeError("Invalid local HTTP response framing")
                 if len(payload) >= int(lengths[0]):
@@ -168,6 +168,7 @@ def run_traffic(core, *, process_factory=process):
     body = secrets.token_hex(32).encode("ascii")
     hits = []
     p2p_hits = []
+    connections = []
     handshake = b"\x13BitTorrent protocol" + bytes(8) + secrets.token_bytes(40)
     lock = threading.Lock()
 
@@ -182,10 +183,10 @@ def run_traffic(core, *, process_factory=process):
             try:
                 first = self.connection.recv(1, socket.MSG_PEEK)
                 if first == b"\x13":
+                    with lock:
+                        p2p_hits.append(1)
                     data = exact(self.connection, 68)
                     if data == handshake:
-                        with lock:
-                            p2p_hits.append(1)
                         self.connection.sendall(data)
                     return
             except OSError:
@@ -202,6 +203,13 @@ def run_traffic(core, *, process_factory=process):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+    class Sink(http.server.ThreadingHTTPServer):
+        def get_request(self):
+            connection, address = super().get_request()
+            with lock:
+                connections.append(1)
+            return connection, address
 
     private, public = keypair(core)
     _, wrong_public = keypair(core)
@@ -231,7 +239,7 @@ def run_traffic(core, *, process_factory=process):
         if result.returncode:
             raise RuntimeError("Local TLS fixture certificate generation failed")
         server_path = write_config(folder, "server", server)
-        with http.server.ThreadingHTTPServer((HOST, DATA_PORT), Handler) as sink:
+        with Sink((HOST, DATA_PORT), Handler) as sink:
             worker = threading.Thread(target=sink.serve_forever, daemon=True)
             worker.start()
             try:
@@ -303,6 +311,7 @@ def run_traffic(core, *, process_factory=process):
                                 wait_listener(client_child, SOCKS_PORT)
                                 with lock:
                                     before = len(p2p_hits)
+                                    connections_before = len(connections)
                                 try:
                                     response = request(nonce, handshake=handshake)
                                 except OSError:
@@ -317,6 +326,14 @@ def run_traffic(core, *, process_factory=process):
                                 headers, sep, payload = request(nonce).partition(b"\r\n\r\n")
                                 if not sep or not headers.startswith(b"HTTP/1.0 200 ") or payload != body:
                                     raise RuntimeError("HTTP regression under P2P policy")
+                                # The subsequent successful HTTP request also
+                                # flushes the sink accept queue. Reject even a
+                                # partial or empty forwarded P2P connection.
+                                with lock:
+                                    if len(connections) != connections_before + int(permitted) + 1:
+                                        raise RuntimeError("Unexpected forwarded connection under P2P policy")
+                                    if len(p2p_hits) != before + int(permitted):
+                                        raise RuntimeError("Late P2P sink access")
                                 if server_child.poll() is not None or client_child.poll() is not None:
                                     raise RuntimeError("Core process failed during P2P probe")
                                 print("Local P2P policy case:", name, "passed", flush=True)
