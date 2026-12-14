@@ -283,7 +283,7 @@ def deploy(*, alongside=None, durable_alongside=None, durable_state=None):
         if inside("wg", "show", "labwg0", "peers") != survivor_pub:
             raise RuntimeError("Replacement peer admission failed")
         stage("restart-export")
-        with tempfile.TemporaryDirectory(prefix="wnt-wg-restart-") as directory:
+        with tempfile.TemporaryDirectory(prefix="wnt-wg-restart-", dir="/var/tmp") as directory:
             saved = Path(directory, "labwg0.conf")
             # Kernel export is authoritative for this disposable interface.
             # The export must include the survivor, and exclude the revoked peer.
