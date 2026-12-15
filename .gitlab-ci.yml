@@ -1,0 +1,364 @@
+# GitLab migration: explicit isolated runner tags; no production deployment.
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_COMMIT_BRANCH == "develop" && $CI_PIPELINE_SOURCE == "push"'
+    - when: never
+stages: [test, lab]
+default:
+  interruptible: true
+variables:
+  GIT_SUBMODULE_STRATEGY: none
+
+control_sqlite:
+  stage: test
+  tags: [wnt-linux]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "control-server/**/*"
+        - "master-client/wnt_master/**/*"
+        - "user-client/wnt_user/**/*"
+        - "server-agent/wnt_agent/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        cd control-server
+        pip install -r requirements-dev.txt
+        PYTHONPATH=../server-agent python -m pytest -q
+        WNT_DATABASE_URL=sqlite:///./alembic-ci.sqlite alembic upgrade head
+
+control_postgres:
+  stage: test
+  tags: [wnt-kernel-lab]
+  timeout: 15m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "control-server/**/*"
+        - "master-client/wnt_master/**/*"
+        - "user-client/wnt_user/**/*"
+        - "server-agent/wnt_agent/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        cd control-server
+        pip install -r requirements-dev.txt
+        name="wnt-pg-$CI_JOB_ID"
+        trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+        docker run -d --name "$name" -e POSTGRES_USER=wnt_test -e POSTGRES_PASSWORD=ci_test_only -e POSTGRES_DB=wnt_test -p 127.0.0.1::5432 postgres:16
+        port="$(docker port "$name" 5432/tcp | cut -d: -f2)"
+        for i in $(seq 1 60); do docker exec "$name" pg_isready -U wnt_test && break; sleep 1; done
+        docker exec "$name" pg_isready -U wnt_test
+        export WNT_TEST_DATABASE_URL="postgresql+psycopg://wnt_test:ci_test_only@127.0.0.1:$port/wnt_test"
+        PYTHONPATH=../server-agent python -m pytest -q
+        WNT_DATABASE_URL="$WNT_TEST_DATABASE_URL" alembic upgrade head
+
+agent_unit:
+  stage: test
+  tags: [wnt-linux]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "server-agent/**/*"
+        - "control-server/**/*"
+        - "user-client/wnt_user/wireguard_health_lab.py"
+        - "user-client/wnt_user/protocol_health.py"
+        - "user-client/wnt_user/latency_selection.py"
+        - "user-client/wnt_user/api.py"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        cd server-agent
+        pip install -r requirements-dev.txt
+        python -m pytest -q
+
+agent_kernel:
+  stage: lab
+  tags: [wnt-kernel-lab]
+  timeout: 20m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "server-agent/**/*"
+        - "control-server/**/*"
+        - "user-client/wnt_user/wireguard_health_lab.py"
+        - "user-client/wnt_user/protocol_health.py"
+        - "user-client/wnt_user/latency_selection.py"
+        - "user-client/wnt_user/api.py"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        cd server-agent
+        pip install -r requirements-dev.txt -r ../control-server/requirements-dev.txt
+        python_bin="$(command -v python)"
+        sudo -n unshare --net -- env WNT_KERNEL_LAB=1 "$python_bin" -m pytest -q -p no:cacheprovider tests/test_wireguard_kernel_lab.py
+        sudo -n unshare --net -- env WNT_TRAFFIC_LAB=1 PYTHONPATH="$PWD:$PWD/../control-server" "$python_bin" -m pytest -q -p no:cacheprovider tests/test_wireguard_traffic_lab.py
+        if test -f tests/test_p2p_nft_real.py; then
+          host_netns="$(stat -Lc '%i' /proc/self/ns/net)"
+          sudo -n unshare --net -- env GITHUB_ACTIONS=true WNT_P2P_NFT_LAB=1 WNT_HOST_NETNS="$host_netns" PYTHONPATH="$PWD" "$python_bin" -m pytest -q -p no:cacheprovider tests/test_p2p_nft_real.py
+        fi
+
+master_linux:
+  stage: test
+  tags: [wnt-linux]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "master-client/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        cd master-client
+        pip install -r requirements-ssh.txt
+        python -m unittest discover -s tests -v
+        WNT_HOST_INVENTORY_LAB=1 python -m unittest discover -s tests -p test_host_inventory.py -v
+        python -m wnt_master --help
+        WNT_GUI_TEST=1 xvfb-run -a python -m unittest discover -s tests -p test_gui.py -v
+
+user_linux:
+  stage: test
+  tags: [wnt-linux]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "user-client/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        cd user-client
+        python -m unittest discover -s tests -v
+        python -m wnt_user --help
+        python -m wnt_user.gui --help
+        WNT_GUI_TEST=1 xvfb-run -a python -m unittest discover -s tests -p test_gui.py -v
+        pip install cryptography==44.0.3
+        WNT_REAL_WG_TEST=1 python -m unittest discover -s tests -p test_key_adapter.py -v
+
+master_windows:
+  stage: test
+  tags: [wnt-windows]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "master-client/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        Set-Location master-client
+        python -m pip install -r requirements-ssh.txt
+        python -m unittest discover -s tests -v
+        python -m wnt_master --help
+        $env:WNT_GUI_TEST = '1'
+        python -m unittest discover -s tests -p test_gui.py -v
+
+user_windows:
+  stage: test
+  tags: [wnt-windows]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "user-client/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        Set-Location user-client
+        python -m unittest discover -s tests -v
+        python -m wnt_user --help
+        python -m wnt_user.gui --help
+        $env:WNT_GUI_TEST = '1'
+        python -m unittest discover -s tests -p test_gui.py -v
+
+windows_provenance:
+  stage: test
+  tags: [wnt-windows]
+  timeout: 15m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "user-client/wnt_user/**/*"
+        - "user-client/tools/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        & ./ci/gitlab/windows-provenance.ps1
+
+amnezia_baseline:
+  stage: lab
+  tags: [wnt-windows-build]
+  timeout: 45m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - ".gitmodules"
+        - "upstream/amnezia-client"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        git -c 'url.https://github.com/.insteadOf=ssh://git@github.com/' -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --recursive --depth 1 upstream/amnezia-client
+        python -m pip install conan==2.28.0
+        cmake -S upstream/amnezia-client -B baseline-build -G Ninja -DPREBUILTS_ONLY=1 -DCMAKE_BUILD_TYPE=Release
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths: [baseline-build/CMakeFiles/CMakeConfigureLog.yaml]
+
+android:
+  stage: lab
+  tags: [wnt-android]
+  timeout: 50m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "android-client/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        bash ci/gitlab/android.sh
+
+awg:
+  stage: lab
+  tags: [wnt-kernel-lab]
+  timeout: 25m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "server-agent/awg-lab/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        bash ci/gitlab/awg.sh
+
+docker_wireguard:
+  stage: lab
+  tags: [wnt-kernel-lab]
+  timeout: 20m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "server-agent/docker-lab/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        docker info --format '{{.ServerVersion}}'
+        sudo -n modprobe wireguard
+        GITHUB_ACTIONS=true WNT_DOCKER_LAB=1 python server-agent/docker-lab/traffic.py
+
+xray_config:
+  stage: lab
+  tags: [wnt-kernel-lab]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "server-agent/xray-lab/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        bash ci/gitlab/xray-config.sh
+
+xray_container:
+  stage: lab
+  tags: [wnt-kernel-lab]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "server-agent/xray-lab/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        bash ci/gitlab/xray-container.sh
+
+upstream_inventory:
+  stage: test
+  tags: [wnt-linux]
+  timeout: 15m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "upstream-baseline/**/*"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        bash ci/gitlab/upstream.sh
+
+docker_bootstrap_vm:
+  stage: lab
+  tags: [wnt-vm-lab]
+  timeout: 165m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - "master-client/docker-bootstrap-lab/**/*"
+        - "server-agent/xray-lab/vps_profile.py"
+        - "server-agent/xray-lab/fetch_core.py"
+        - ".gitlab-ci.yml"
+        - "ci/gitlab/**/*"
+  script:
+    - |
+        python3.12 -m venv .venv
+        source .venv/bin/activate
+    - |
+        bash ci/gitlab/vm.sh
+  parallel:
+    matrix:
+      - MODE: [seeded, admin]
+  resource_group: wnt-vm-lab
